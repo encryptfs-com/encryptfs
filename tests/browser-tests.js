@@ -204,24 +204,38 @@ for (const width of [1280, 390, 320]) {
     assert(!id('encrypt-view').hidden && id('results-list').querySelectorAll('[data-key]').length === 2, 'Change password did not move selected results into Encrypt');
     assert(id('plain-list').querySelectorAll('[data-selected="true"]').length === 1, 'Decrypted files not selected');
     assert(id('messages').textContent.includes('delete old encrypted copies'), 'Old copy responsibility missing');
+    assert(!id('folder-name-label').hidden, 'A single file should show the vault filename');
+    fill(win, id('folder-name'), 'Single vault');
+    fill(win, id('encrypt-password'), firstPassword); fill(win, id('confirm-password'), firstPassword);
+    submit(win, id('encrypt-form')); await idle();
+    assert(id('export-list').querySelector('input').value === 'Single vault.efs', 'Single-file output did not use the vault name');
+    const createURL = win.URL.createObjectURL;
+    win.URL.createObjectURL = blob => { downloaded = blob; return createURL.call(win.URL, blob); };
+    try {
+      click(win, id('export-list').querySelector('.export-file-button')); await idle();
+    } finally {
+      win.URL.createObjectURL = createURL;
+    }
   });
   await test(`${width}px: completed folders and files leave the encrypted section`, async () => {
     click(win, id('decrypt-tab'));
     assert(id('encrypted-count').textContent === '1', 'Completed folder container remained above');
-    click(win, doc.querySelector('[aria-label="Remove alpha.txt"]'));
-    assert(!id('encrypted-list').textContent.includes('alpha.txt'), 'Removing a result resurrected its encrypted entry');
+    assert(!id('results-list').querySelector('[aria-label^="Remove "]'), 'Decrypted results should not offer a remove action');
     fill(win, id('results-search'), 'does-not-match');
-    const single = await makeEfs('single.txt', 'move this file', firstPassword);
-    await importFiles([new win.File([single], 'single.efs')]);
+    await importFiles([new win.File([downloaded], 'single.efs')]);
     fill(win, id('unlock-password'), firstPassword); submit(win, id('unlock-form')); await idle();
     assert(id('results-search').value === '', 'Stale search hid new decrypted results');
-    assert(id('results-list').textContent.includes('single.txt'), 'Single file did not appear below');
-    assert(!id('encrypted-list').textContent.includes('single.txt') && id('encrypted-count').textContent === '1', 'Single-file container remained above');
+    const single = [...id('results-list').querySelectorAll('.file-group')].find(group => group.querySelector('summary').textContent.includes('Single vault'));
+    assert(single?.querySelectorAll('[data-key]').length === 1 && single.textContent.includes('beta.txt'), 'Single file did not appear in its named vault');
+    assert(!id('encrypted-list').textContent.includes('single.efs') && id('encrypted-count').textContent === '1', 'Single-file container remained above');
     fill(win, id('unlock-password'), 'different password'); submit(win, id('unlock-form')); await idle();
     assert(id('encrypted-pane').hidden && !id('results-pane').hidden, 'Only decrypted vaults should remain');
     assert(id('drop-zone').dataset.empty === 'true' && id('drop-title').textContent === 'Drop .efs files to decrypt', 'Empty decrypt drop zone was lost');
     assert(id('drop-zone').getBoundingClientRect().bottom <= id('results-pane').getBoundingClientRect().top, 'Drop zone should stay above decrypted vaults');
     assert(id('results-count').textContent === '3', 'Decrypted vault count did not include separate vaults');
+    assert([...id('results-list').querySelectorAll('.file-group')].some(group =>
+      group.querySelector('summary').textContent.includes('business.txt') && group.querySelectorAll('[data-key]').length === 1),
+      'Legacy single-file vault did not appear in an accordion');
   });
   await test(`${width}px: search expands nested folder matches and restores results`, async () => {
     const folder = await encrypt([

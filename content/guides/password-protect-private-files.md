@@ -17,7 +17,7 @@ Encryptfs creates a separate encrypted copy with the `.efs` extension. This copy
 7. Enter the same password in **Confirm password**.
 8. Select **Encrypt selected**.
 
-Encryptfs puts all selected files in one vault. If you select two or more files, you can change the **Vault filename** before encryption.
+Encryptfs puts all selected files in one vault. You can change the **Vault filename** before encryption.
 
 Use a password you do not use elsewhere. Store it in a password manager. Encryptfs cannot recover a lost password.
 

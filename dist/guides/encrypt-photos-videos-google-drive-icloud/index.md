@@ -29,7 +29,7 @@ If your media is in a photo library, export the original files first. Keep a sep
 5. Select the checkboxes for those files.
 6. Enter a password.
 7. Enter the same password in **Confirm password**.
-8. If you select two or more files, you can change the **Vault filename**.
+8. You can change the **Vault filename**.
 9. Select **Encrypt selected**.
 10. Wait for the encrypted vault to appear below.
 

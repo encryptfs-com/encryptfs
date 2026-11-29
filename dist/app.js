@@ -350,7 +350,7 @@ function renderPlain(area = 'plain') {
       decrypted: file.origin === 'decrypted', area, type: file.type, duration: file.duration,
       preview: zip ? undefined : () => previewFile(file), extract: zip ? () => extractArchive(file, area) : undefined,
       download: () => file.streamType ? downloadResults([file]) : downloads.write({ blob: file.blob, name }),
-      remove: () => removePlain(file.id) });
+      remove: results ? undefined : () => removePlain(file.id) });
   };
   const groups = new Map();
   const loose = results ? element('div', 'loose-results') : list;
@@ -464,7 +464,7 @@ function updateControls() {
     input.indeterminate = selection.size > 0 && !input.checked; input.disabled = busy || !keys.length;
   }
   $('encrypt-button').disabled = busy || !state.plainSelection.size;
-  $('folder-name-label').hidden = state.plainSelection.size < 2;
+  $('folder-name-label').hidden = !state.plainSelection.size;
   $('encrypt-storage-retry').hidden = typeof window.showDirectoryPicker !== 'function' ||
     !filesFor('plain').some(file => state.plainSelection.has(file.id) && storageRetryFiles.has(file.id));
   $('encrypt-to-folder').disabled = busy;
@@ -670,10 +670,9 @@ async function encryptSelected(event) {
   if (state.busy || !selected.length) return;
   const password = $('encrypt-password').value;
   if (password !== $('confirm-password').value) { $('confirm-password').setCustomValidity('Passwords do not match.'); $('confirm-password').reportValidity(); return; }
-  const folder = selected.length > 1;
   const folderName = $('folder-name').value.trim().replace(/\.efs$/iu, '') || 'encrypted_vault';
   const vaultName = `${folderName}.efs`;
-  if (folder && (!safePath(folderName) || !safePath(vaultName) || folderName.includes('/'))) { message('Choose a valid vault filename.', true); return; }
+  if (!safePath(folderName) || !safePath(vaultName) || folderName.includes('/')) { message('Choose a valid vault filename.', true); return; }
   const totalBytes = selected.reduce((sum, file) => sum + file.blob.size, 0);
   let produced = false;
   await operation('Encrypting', async () => {
@@ -681,17 +680,17 @@ async function encryptSelected(event) {
     checkCancelled();
     $('encrypt-password').value = ''; $('confirm-password').value = '';
     const output = parent ? await createOutputBatch(parent) : null; checkCancelled();
-    const sourceName = folder ? `${folderName} (${selected.length} files)` : selected[0].path;
+    const sourceName = selected.length === 1 ? selected[0].path : `${folderName} (${selected.length} files)`;
     try {
       const entries = vaultEntries(selected);
       const id = crypto.randomUUID();
-      const outputName = output && folder ? vaultName : `${id}.efs`;
+      const outputName = output ? vaultName : `${id}.efs`;
       const directory = output ? output.directory : await encryptedDirectory();
       checkCancelled();
-      const result = await rpc('encrypt', { entries, password, directory, outputName, savedToDisk: Boolean(output), kind: folder ? 'folder' : 'file', name: folder ? folderName : entries[0].path },
+      const result = await rpc('encrypt', { entries, password, directory, outputName, savedToDisk: Boolean(output), kind: 'folder', name: folderName },
         p => progress('Encrypting vault', contentProgress(0, totalBytes, p)));
       const savedTo = output && `${parent.name}/${output.name}`;
-      const file = { id, name: folder ? vaultName : outputName, sourceName, size: result.size, blob: output ? null : result };
+      const file = { id, name: vaultName, sourceName, size: result.size, blob: output ? null : result };
       state.groups.push({ id: crypto.randomUUID(), number: ++encryptionNumber, files: [file], savedTo });
       const ids = new Set(selected.map(file => file.id));
       closePreview(); state.plain = state.plain.filter(file => !ids.has(file.id));
@@ -758,7 +757,7 @@ async function decryptVaults(event) {
               p => progress(`${label} · ${basename(entry.path)}`, contentProgress(0, entry.size, p)));
             checkCancelled();
             const result = { id: crypto.randomUUID(), path: entry.path, blob, size: entry.size, streamType, type: entry.type, lastModified: entry.lastModified,
-              origin: 'decrypted', location: 'results', group: manifest.kind === 'folder' ? file.id : null, rootName: manifest.name, sourceId: file.id, sourceIndex: index };
+              origin: 'decrypted', location: 'results', group: file.id, rootName: manifest.name, sourceId: file.id, sourceIndex: index };
             if (!firstResult) {
               firstResult = result;
               state.resultsQuery = ''; $('results-search').value = '';
