@@ -66,7 +66,9 @@ also start this server:
    It decrypts and authenticates file contents as it reads them, so a file error can appear later.
 5. Select a decrypted result to view it in the lower viewer. The first new result previews automatically.
    Switching files releases the previous preview. Large supported videos use byte-range reads.
-   PDFs render locally to canvas with page controls. Encrypt inputs use a preview dialog.
+   Use **Download** below the preview to save the active file. Videos play inline on mobile,
+   with fullscreen available from the player. PDFs render locally to canvas with page controls.
+   Encrypt inputs use a preview dialog.
    Search decrypted filenames and folder paths without leaving the expanded tree. Video
    support depends on browser codecs.
 6. Select decrypted files and choose **Create vault** to encrypt them with a new password. Old copies

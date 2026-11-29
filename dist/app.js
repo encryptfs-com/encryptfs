@@ -228,12 +228,14 @@ function selectableRow({ key, name, size, badge, decrypted = false, area, previe
   const status = element('div', 'file-status'); status.title = type || badge;
   status.append(element('span', `badge ${decrypted ? 'decrypted' : area === 'encrypted' ? 'ready' : ''}`, badge));
   row.append(nameCell, status, element('span', 'file-size', formatSize(size)));
-  const actions = element('div', 'row-actions');
-  if (preview) actions.append(iconButton('eye', `Preview ${name}`, preview));
-  if (extract) actions.append(iconButton('extract', `Extract ZIP ${name}`, extract));
-  if (download) actions.append(iconButton('download', `Download ${name}`, download));
-  if (remove) actions.append(iconButton('remove', `Remove ${name}`, remove));
-  row.append(actions);
+  if (area !== 'results') {
+    const actions = element('div', 'row-actions');
+    if (preview) actions.append(iconButton('eye', `Preview ${name}`, preview));
+    if (extract) actions.append(iconButton('extract', `Extract ZIP ${name}`, extract));
+    if (download) actions.append(iconButton('download', `Download ${name}`, download));
+    if (remove) actions.append(iconButton('remove', `Remove ${name}`, remove));
+    row.append(actions);
+  }
   row.onclick = event => { if (!state.busy && !disabled) selectRow(area, key, event, row); };
   if (preview) row.ondblclick = event => { if (!state.busy && !event.target.closest('button,input')) preview(); };
   row.onkeydown = event => {
@@ -341,6 +343,7 @@ function setResultSearchOpen(open, restoreFocus = true) {
     button.focus({ preventScroll: true });
   }
 }
+const isZip = file => !file.streamType && (/\.zip$/iu.test(file.path) || file.type === 'application/zip');
 function renderPlain(area = 'plain') {
   const results = area === 'results';
   const allFiles = filesFor(area);
@@ -359,7 +362,7 @@ function renderPlain(area = 'plain') {
   }
   const row = file => {
     const name = basename(file.path);
-    const zip = !file.streamType && (/\.zip$/iu.test(name) || file.type === 'application/zip');
+    const zip = isZip(file);
     return selectableRow({ key: file.id, name, size: fileSize(file),
       badge: file.streamType ? 'On-demand video' : file.origin === 'decrypted' ? 'Decrypted' : zip ? 'ZIP archive' : 'Imported',
       decrypted: file.origin === 'decrypted', area, type: file.type, duration: file.duration,
@@ -488,6 +491,8 @@ function updateControls() {
   const selectedResults = filesFor('results').filter(file => state.resultsSelection.has(file.id));
   $('change-password').disabled = busy || !selectedResults.length;
   $('download-selected').disabled = busy || !selectedResults.length;
+  $('download-preview-file').disabled = busy;
+  $('extract-preview-zip').disabled = busy;
   $('results-selection-summary').textContent = selectedResults.length ? `${selectedResults.length} selected` : 'Select files to download or create a vault.';
   $('download-selected').textContent = selectedResults.length > 1
     ? `Download ZIP (${selectedResults.length})`
@@ -876,6 +881,10 @@ function closePreview() {
   previewFileId = null; disposePreview?.(); disposePreview = null; $('preview-dialog').close(); $('preview-content').replaceChildren();
   $('inline-preview-content').replaceChildren(element('p', '', 'Select a decrypted file to preview it.'));
   $('inline-preview-title').textContent = 'Preview'; $('inline-preview-caption').textContent = ''; $('close-inline-preview').hidden = true;
+  $('preview-file-actions').hidden = true;
+  $('download-preview-file').onclick = null;
+  $('extract-preview-zip').hidden = true;
+  $('extract-preview-zip').onclick = null;
   if (state.previewURL) URL.revokeObjectURL(state.previewURL); state.previewURL = null;
 }
 async function previewStreamedVideo(file, previewSignal) {
@@ -907,6 +916,7 @@ async function previewStreamedVideo(file, previewSignal) {
       error => showError(`On-demand preview failed. ${error}`));
     if (signal.aborted) return;
     video.controls = true;
+    video.playsInline = true;
     video.preload = 'metadata';
     video.onerror = () => showError(video.error?.message
       ? `On-demand playback failed. ${video.error.message}`
@@ -940,13 +950,33 @@ async function renderFilePreview(file, signal, previous) {
   const failPreview = text => {
     if (!active()) return;
     const box = element('div', 'preview-error');
-    const button = element('button', 'secondary-button', 'Download original'); button.type = 'button';
-    button.onclick = () => downloadResults([file]);
-    box.append(element('p', '', text), button); content.replaceChildren(box); caption.textContent = '';
+    box.append(element('p', '', text));
+    if (!inline) {
+      const button = element('button', 'secondary-button', 'Download'); button.type = 'button';
+      button.onclick = () => downloadResults([file]);
+      box.append(button);
+    }
+    content.replaceChildren(box); caption.textContent = '';
   };
   content.replaceChildren(element('p', '', 'Loading preview…')); title.textContent = basename(file.path);
   caption.textContent = 'Detecting file format…';
-  if (inline) $('close-inline-preview').hidden = false; else $('preview-dialog').showModal();
+  if (inline) {
+    $('close-inline-preview').hidden = false;
+    $('preview-file-actions').hidden = false;
+    const button = $('download-preview-file');
+    button.setAttribute('aria-label', `Download ${basename(file.path)}`);
+    button.onclick = () => downloadResults([file]);
+    if (isZip(file)) {
+      const extract = $('extract-preview-zip');
+      extract.hidden = false;
+      extract.onclick = () => extractArchive(file, 'results');
+      content.replaceChildren(element('p', '', 'ZIP archive'));
+      caption.textContent = formatSize(fileSize(file));
+      return;
+    }
+  } else {
+    $('preview-dialog').showModal();
+  }
   try {
     await previous;
     if (!active()) return;
@@ -992,7 +1022,7 @@ async function renderFilePreview(file, signal, previous) {
       node.onerror = () => failPreview('Your browser could not display this file. It may be damaged or use an unsupported format.');
       if (renderer.kind === 'image') { node.alt = basename(file.path); node.onload = () => { if (active()) caption.textContent = `${renderer.type} · ${formatSize(blob.size)}`; }; }
       else {
-        node.controls = true; node.preload = 'metadata';
+        node.controls = true; node.playsInline = true; node.preload = 'metadata';
         const updateMetadata = () => {
           if (!active()) return;
           const duration = formatVideoDuration(node.duration);

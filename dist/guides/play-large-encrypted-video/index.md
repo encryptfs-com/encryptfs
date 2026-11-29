@@ -16,7 +16,7 @@ When you select **Decrypt**, Encryptfs reads the file list. It decrypts the vide
 
 ## Play the video
 
-1. Select the play control in the preview.
+1. Select the play control in the preview. On mobile, the video plays in the preview. Use the player’s fullscreen control to expand it.
 2. To move to a different point in the video, use the playback bar.
 3. To stop playback and release the preview, select **Clear preview**. Selecting another file also releases the video preview.
 

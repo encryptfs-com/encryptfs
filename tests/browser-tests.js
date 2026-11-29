@@ -208,6 +208,7 @@ for (const width of [1280, 390, 320]) {
     }
     click(win, id('results-select-all'));
     click(win, id('close-inline-preview'));
+    assert(id('preview-file-actions').hidden, 'Closing a preview left its download action visible');
     click(win, row.isConnected ? row : [...id('results-list').querySelectorAll('[data-key]')].find(item => item.textContent.includes('beta.txt')));
     await waitFor(() => id('inline-preview-content').textContent.includes('Hello beta.txt'), 'row selection preview');
     assert(doc.documentElement.scrollWidth <= width, 'Decrypt layout overflows horizontally');
@@ -268,8 +269,15 @@ for (const width of [1280, 390, 320]) {
     click(win, id('result-icon-view'));
     assert(id('result-list-headings').hidden, 'List headings are visible in Icon view');
     assert(resultRows.every(row => win.getComputedStyle(row).display === 'flex'), 'Icon view did not apply to every vault');
+    assert(!id('results-list').querySelector('.row-actions'), 'Icon tiles still show row actions');
+    const previewDownload = id('download-preview-file');
+    assert(!id('preview-file-actions').hidden && previewDownload.getAttribute('aria-label') === 'Download dot.png' &&
+      previewDownload.getBoundingClientRect().top >= id('inline-preview-content').getBoundingClientRect().bottom,
+      'The active file download is missing below the preview');
     click(win, id('result-list-view'));
-    assert(!id('result-list-headings').hidden, 'List view did not restore column headings');
+    assert(!id('result-list-headings').hidden && id('result-list-headings').textContent === 'NameSize',
+      'List view should show only Name and Size headings');
+    assert(!id('results-list').querySelector('.row-actions'), 'Decrypted list still has row actions');
     assert(id('results-search-panel').hidden, 'Search should start collapsed');
     click(win, id('result-search-button'));
     assert(!id('results-search-panel').hidden && doc.activeElement === id('results-search'), 'Search button did not open and focus the field');
@@ -321,7 +329,8 @@ for (const width of [1280, 390, 320]) {
     fill(win, id('results-search'), 'broken.png');
     click(win, id('results-list').querySelector('[data-key]'));
     await waitFor(() => id('inline-preview-content').querySelector('.preview-error'), 'failed image fallback');
-    assert(id('inline-preview-content').textContent.includes('Download original'), 'Preview failure has no download action');
+    assert(id('download-preview-file').getClientRects().length &&
+      id('download-preview-file').getAttribute('aria-label') === 'Download broken.png', 'Preview failure has no download action');
     click(win, id('clear-results-search'));
   });
   await test(`${width}px: malformed imports fail independently of ordinary files`, async () => {
@@ -356,6 +365,22 @@ for (const width of [1280, 390, 320]) {
     ]);
     assert(id('messages').textContent.includes('2 files added · 1 to encrypt · 1 to decrypt'), 'Mixed import routing counts incorrect');
     assert(id('messages').textContent.includes('1 could not be added'), 'Failed import was counted as successful');
+  });
+  await test(`${width}px: ZIP actions remain available below the decrypted preview`, async () => {
+    const { ZipWriter, BlobWriter, TextReader } = globalThis.zip;
+    const writer = new ZipWriter(new BlobWriter(), { useWebWorkers: false });
+    await writer.add('nested/example.txt', new TextReader('Included in the archive'));
+    const zip = await writer.close();
+    const vault = await encrypt([{ path: 'sample.zip', blob: zip, type: 'application/zip' }], firstPassword);
+    await importFiles([new win.File([vault], 'archive.efs')]);
+    fill(win, id('unlock-password'), firstPassword); submit(win, id('unlock-form')); await idle();
+    const archiveRow = id('results-list').querySelector('[aria-label^="sample.zip,"]');
+    assert(archiveRow, 'Decrypted ZIP is missing from the list');
+    click(win, archiveRow);
+    const extract = id('extract-preview-zip');
+    assert(!extract.hidden && extract.getClientRects().length, 'ZIP extract action is missing below the preview');
+    click(win, extract); await idle();
+    assert(id('results-list').textContent.includes('example.txt'), 'Could not extract the decrypted ZIP');
   });
   await test(`${width}px: lifecycle cleanup discards data and unlocked state`, async () => {
     win.dispatchEvent(new win.PageTransitionEvent('pagehide', { persisted: true }));

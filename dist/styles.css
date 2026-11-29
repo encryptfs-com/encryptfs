@@ -266,7 +266,31 @@
 #results-list.icon-layout .file-thumbnail canvas { display: block; max-width: 100%; max-height: 100%; object-fit: contain; }
 #results-list.icon-layout .file-name { font-size: 13px; }
 #results-list.icon-layout .file-size, #results-list.icon-layout .file-status { display: none; }
-#results-list.icon-layout .row-actions { justify-content: center; flex-wrap: wrap; }
+#result-list-headings, #results-list:not(.icon-layout) .file-row {
+  grid-template-columns: minmax(0, 1fr) 74px;
+}
+#result-list-headings > span:last-child {
+  display: inline;
+  text-align: right;
+}
+
+.preview-file-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 16px 14px;
+}
+.preview-file-actions svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
 
 .results-selection-bar {
   display: flex;
@@ -285,7 +309,6 @@
   font-size: 12px;
 }
 #result-list-headings > span:first-child { padding-inline-start: 35px; }
-#result-list-headings > span:nth-child(3) { text-align: right; }
 
 .result-view-toolbar {
   display: flex;

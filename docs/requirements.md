@@ -80,9 +80,11 @@ original password. Users can delete those copies separately.
 ## Previews
 
 The initial preview set includes plain/ASCII text, PDF, common images, and common
-video formats supported by the browser. A view/eye action opens a preview. Decrypted files use the lower inline viewer;
-plaintext inputs in Encrypt use a preview dialog.
-Unsupported types remain downloadable and show a useful fallback.
+video formats supported by the browser. Select a decrypted row or tile to open
+the lower preview. Encrypt inputs use a preview dialog. The **Download** button below the preview saves the active file,
+including files the viewer cannot display. A ZIP preview also offers **Extract ZIP**.
+Videos play inline on mobile and retain
+the native fullscreen control.
 
 Use an extensible detection and renderer registry, separate from the file list.
 Imported MIME types and names are hints, not trusted executable instructions.
