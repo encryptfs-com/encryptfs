@@ -1,5 +1,12 @@
 [
   {
+    "slug": "password-protect-private-files",
+    "title": "How to password protect my private files without special software",
+    "description": "Encrypt private files with a password in your browser, save the .efs vault, and check that you can open it.",
+    "published": "2026-09-18",
+    "category": "File encryption"
+  },
+  {
     "slug": "encrypt-photos-videos-google-drive-icloud",
     "title": "How to encrypt photos and videos before uploading to Google Drive or iCloud",
     "description": "Encrypt photos and videos with a password, upload the .efs files, and test that you can restore them.",

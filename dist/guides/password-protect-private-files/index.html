@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="description" content="Encrypt private files with a password in your browser, save the .efs vault, and check that you can open it."><meta name="color-scheme" content="dark"><meta name="theme-color" content="#18191c"><meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'none'; style-src 'self'; img-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'"><title>How to password protect my private files without special software — encryptfs</title><meta property="og:title" content="How to password protect my private files without special software"><meta property="og:description" content="Encrypt private files with a password in your browser, save the .efs vault, and check that you can open it."><meta property="og:type" content="article"><meta property="article:published_time" content="2026-09-18T00:00:00Z"><link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/efs/guide.css"><link rel="stylesheet" href="/guides/guides.css"><link rel="describedby" href="/llms.txt" type="text/plain"><link rel="alternate" href="/guides/password-protect-private-files/index.md" type="text/markdown"></head>
+<body><header class="site-header"><a href="/" class="brand" aria-label="encryptfs home"><img class="brand-mark" src="/favicon.svg" width="30" height="30" alt="">encrypt<span class="brand-fs">fs</span></a><nav class="reading-nav" aria-label="Main navigation"><a href="/guides/">Guides</a><a href="/efs/">File format</a><a href="/" class="secondary-button">Open encryptfs</a></nav></header><main class="efs-main guides-main"><article class="guide-post"><a href="/guides/" class="back-link">← All guides</a><header class="guide-intro"><span class="guide-version">FILE PRIVACY GUIDE</span><h1>How to password protect my private files without special software</h1><time datetime="2026-09-18">September 18, 2026</time></header><div class="post-body"><p>Use encryptfs to protect a file with a password in your web browser. You do not need to install an app or create an account.</p>
+<p>Encryptfs creates a separate encrypted copy with the <code>.efs</code> extension. This copy is called a vault. The app processes your files on your device.</p>
+<figure class="guide-diagram"><img src="/guides/diagrams/password-protect.svg" alt="The original file and password go into encryptfs in your browser. Encryptfs makes a separate .efs vault. The original file stays where it was."></figure>
+<h2 id="1-encrypt-the-file">1. Encrypt the file</h2>
+<ol>
+<li><a href="/">Open encryptfs</a>.</li>
+<li>Select <strong>Encrypt</strong>.</li>
+<li>Select <strong>Browse files</strong>. If the workspace already has files, select <strong>Add files</strong>.</li>
+<li>Choose the file you want to protect.</li>
+<li>Check that its checkbox is selected.</li>
+<li>Enter a long password in <strong>Password</strong>.</li>
+<li>Enter the same password in <strong>Confirm password</strong>.</li>
+<li>Select <strong>Encrypt selected</strong>.</li>
+</ol>
+<p>Encryptfs puts all selected files in one vault. If you select two or more files, you can change the <strong>Vault filename</strong> before encryption.</p>
+<p>Use a password you do not use elsewhere. Store it in a password manager. Encryptfs cannot recover a lost password.</p>
+<h2 id="2-save-the-vault">2. Save the vault</h2>
+<ol>
+<li>Find your output under <strong>Save encrypted files</strong>.</li>
+<li>Check the original filename beside the encrypted output.</li>
+<li>Keep the generated name or enter a new name.</li>
+<li>Select <strong>Save .efs file</strong>.</li>
+<li>Check that the vault appears in your browser downloads.</li>
+</ol>
+<p>Use a name that gives no details about the contents if the name itself is private. You can copy the vault to a backup drive or upload it to cloud storage.</p>
+<h2 id="3-check-that-you-can-open-the-vault">3. Check that you can open the vault</h2>
+<ol>
+<li>Add the saved <code>.efs</code> file to encryptfs.</li>
+<li>Open <strong>Decrypt</strong> if it is closed.</li>
+<li>Enter the vault password.</li>
+<li>Select <strong>Decrypt</strong>.</li>
+<li>Choose the file in <strong>Decrypted vaults</strong>.</li>
+<li>Check the preview or download the file to check its contents.</li>
+</ol>
+<p>Large supported videos play on demand in the viewer. Playback checks only the parts the player reads.</p>
+<h2 id="what-this-protects">What this protects</h2>
+<p>The vault protects the contents and original filename inside it. People who can see the vault can still see its external name and size.</p>
+<p>The original file stays where it was. Other readable copies, such as email attachments and cloud backups, also stay readable.</p>
+<p>Keep a separate backup. Check the vault before you remove any originals. Read <a href="/efs/">how the .efs format works</a> for more information about its limits.</p>
+</div><footer class="post-footer"><a href="/" class="primary-button">Open encryptfs</a><a href="/efs/">Read about the .efs format</a></footer></article></main></body></html>

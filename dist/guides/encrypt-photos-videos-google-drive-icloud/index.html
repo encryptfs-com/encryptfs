@@ -23,11 +23,11 @@
 <li>Select the checkboxes for those files.</li>
 <li>Enter a password.</li>
 <li>Enter the same password in <strong>Confirm password</strong>.</li>
+<li>If you select two or more files, you can change the <strong>Vault filename</strong>.</li>
 <li>Select <strong>Encrypt selected</strong>.</li>
-<li>Wait for the encrypted files to appear below.</li>
+<li>Wait for the encrypted vault to appear below.</li>
 </ol>
-<p>By default, encryptfs creates one .efs vault for each selected file.</p>
-<p>For one vault that contains the whole selection, select <strong>place in one .efs folder</strong> before encryption. Enter a folder name.</p>
+<p>Encryptfs puts all selected files in one .efs vault.</p>
 <p>The progress bar counts file bytes. Password checks and final disk writes take additional time. The percentage is not a time estimate.</p>
 <h2 id="2-download-the-encrypted-copies">2. Download the encrypted copies</h2>
 <p>If the browser cannot store the encrypted output, encryptfs may offer <strong>Retry to a folder…</strong>. Enter the password again. Then select <strong>Retry to a folder…</strong> and choose a folder with enough free space. Encryptfs saves only the .efs vaults there. Use those vaults in the upload steps.</p>
@@ -35,10 +35,10 @@
 <li>Find the output in <strong>Save encrypted files</strong>.</li>
 <li>Check the source name beside each output filename.</li>
 <li>Use the random name or enter a new name.</li>
-<li>Select <strong>Save .efs file</strong> for each vault or <strong>Save all files in this group</strong>.</li>
+<li>Select <strong>Save .efs file</strong> for each vault.</li>
 <li>Check that the vaults are in your browser downloads.</li>
 </ol>
-<p>A name such as <code>family-passports.efs</code> can reveal information. A random name gives less information about the contents.</p>
+<p>A name such as <code>family-passports.efs</code> can reveal information. A generic name such as <code>encrypted_vault.efs</code> gives less information about the contents.</p>
 <p>Keep this browser tab open until you confirm the downloads. A retry link remains available for two minutes after a download request.</p>
 <p>Encryption does not remove the source photos or videos. It creates separate encrypted copies.</p>
 <h2 id="3-upload-the-vaults-to-google-drive">3. Upload the vaults to Google Drive</h2>
@@ -72,12 +72,11 @@
 <li>Add the downloaded vault.</li>
 <li>Open the <strong>Decrypt</strong> tab if it is not already open.</li>
 <li>Enter the password.</li>
-<li>Select <strong>Unlock filenames</strong>.</li>
-<li>Select one file that you want to test.</li>
-<li>If the button says <strong>Decrypt selected</strong>, select it.</li>
-<li>Check that you can preview the result or open a downloaded copy.</li>
+<li>Select <strong>Decrypt</strong>.</li>
+<li>Choose a file in <strong>Decrypted vaults</strong>.</li>
+<li>Check that you can view it or open a downloaded copy.</li>
 </ol>
-<p>If the button says <strong>Preview on demand</strong>, select it. Check that the video plays. Playback checks only the parts that the player reads.</p>
+<p>Large supported videos play on demand. Playback checks only the parts the player reads.</p>
 <p>Test that you can restore your files before you remove originals. For a full restore test, make a complete decrypted copy and open it.</p>
 <p>A decrypted download is readable on disk. For a local copy only, use a folder without cloud sync.</p>
 <h2 id="what-this-method-protects">What this method protects</h2>

@@ -57,7 +57,7 @@ export async function openVideoPreview(worker, { id, index, type }, signal, onEr
 
   const token = crypto.randomUUID();
   worker.addEventListener('message', ({ data }) => {
-    if (data.videoPreviewError?.token === token) onError(data.videoPreviewError.message);
+    if (data.videoPreviewError?.token === token) onError?.(data.videoPreviewError.message);
   }, { signal });
   service.addEventListener('message', event => {
     const port = event.ports[0];

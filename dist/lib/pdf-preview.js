@@ -9,6 +9,41 @@ async function pdfLibrary() {
   return library;
 }
 
+function loadDocument(pdf, data) {
+  return pdf.getDocument({ data, isEvalSupported: false, enableXfa: false, useWasm: false,
+    useWorkerFetch: false, maxImageSize: 16 * 1024 * 1024, canvasMaxAreaInBytes: 32 * 1024 * 1024,
+    cMapUrl: new URL('../vendor/pdfjs/cmaps/', import.meta.url).href, cMapPacked: true,
+    standardFontDataUrl: new URL('../vendor/pdfjs/standard_fonts/', import.meta.url).href });
+}
+
+export async function drawPdfThumbnail(blob, canvas, signal) {
+  if (blob.size > 32 * 1024 * 1024 || signal.aborted) return false;
+  const pdf = await pdfLibrary();
+  if (signal.aborted) return false;
+  const data = new Uint8Array(await blob.arrayBuffer());
+  if (signal.aborted) { data.fill(0); return false; }
+  const loading = loadDocument(pdf, data);
+  let rendering;
+  const cancel = () => { rendering?.cancel(); void loading.destroy().catch(() => {}); };
+  signal.addEventListener('abort', cancel, { once: true });
+  try {
+    const document = await loading.promise;
+    const page = await document.getPage(1);
+    if (signal.aborted) return false;
+    const original = page.getViewport({ scale: 1 });
+    const viewport = page.getViewport({ scale: Math.min(canvas.width / original.width, canvas.height / original.height) });
+    canvas.width = Math.ceil(viewport.width);
+    canvas.height = Math.ceil(viewport.height);
+    rendering = page.render({ canvas, canvasContext: canvas.getContext('2d'), viewport });
+    await rendering.promise;
+    page.cleanup();
+    return !signal.aborted;
+  } finally {
+    signal.removeEventListener('abort', cancel);
+    await loading.destroy().catch(() => {});
+  }
+}
+
 export function createPdfPreview(blob, content, { active, onStatus }) {
   let closed = false; let loading; let document; let rendering; let pageNumber = 1;
   const current = () => !closed && active();
@@ -19,10 +54,7 @@ export function createPdfPreview(blob, content, { active, onStatus }) {
   const ready = (async () => {
     const pdf = await pdfLibrary(); if (!current()) return;
     const data = new Uint8Array(await blob.arrayBuffer()); if (!current()) { data.fill(0); return; }
-    loading = pdf.getDocument({ data, isEvalSupported: false, enableXfa: false, useWasm: false,
-      useWorkerFetch: false, maxImageSize: 16 * 1024 * 1024, canvasMaxAreaInBytes: 32 * 1024 * 1024,
-      cMapUrl: new URL('../vendor/pdfjs/cmaps/', import.meta.url).href, cMapPacked: true,
-      standardFontDataUrl: new URL('../vendor/pdfjs/standard_fonts/', import.meta.url).href });
+    loading = loadDocument(pdf, data);
     document = await loading.promise; if (!current()) return;
     const doc = content.ownerDocument;
     const viewer = doc.createElement('div'); viewer.className = 'pdf-preview';

@@ -29,12 +29,11 @@ If your media is in a photo library, export the original files first. Keep a sep
 5. Select the checkboxes for those files.
 6. Enter a password.
 7. Enter the same password in **Confirm password**.
-8. Select **Encrypt selected**.
-9. Wait for the encrypted files to appear below.
+8. If you select two or more files, you can change the **Vault filename**.
+9. Select **Encrypt selected**.
+10. Wait for the encrypted vault to appear below.
 
-By default, encryptfs creates one .efs vault for each selected file.
-
-For one vault that contains the whole selection, select **place in one .efs folder** before encryption. Enter a folder name.
+Encryptfs puts all selected files in one .efs vault.
 
 The progress bar counts file bytes. Password checks and final disk writes take additional time. The percentage is not a time estimate.
 
@@ -45,10 +44,10 @@ If the browser cannot store the encrypted output, encryptfs may offer **Retry to
 1. Find the output in **Save encrypted files**.
 2. Check the source name beside each output filename.
 3. Use the random name or enter a new name.
-4. Select **Save .efs file** for each vault or **Save all files in this group**.
+4. Select **Save .efs file** for each vault.
 5. Check that the vaults are in your browser downloads.
 
-A name such as `family-passports.efs` can reveal information. A random name gives less information about the contents.
+A name such as `family-passports.efs` can reveal information. A generic name such as `encrypted_vault.efs` gives less information about the contents.
 
 Keep this browser tab open until you confirm the downloads. A retry link remains available for two minutes after a download request.
 
@@ -90,12 +89,11 @@ iCloud Drive stores the vault as a file. The vault has no photo previews or vide
 3. Add the downloaded vault.
 4. Open the **Decrypt** tab if it is not already open.
 5. Enter the password.
-6. Select **Unlock filenames**.
-7. Select one file that you want to test.
-8. If the button says **Decrypt selected**, select it.
-9. Check that you can preview the result or open a downloaded copy.
+6. Select **Decrypt**.
+7. Choose a file in **Decrypted vaults**.
+8. Check that you can view it or open a downloaded copy.
 
-If the button says **Preview on demand**, select it. Check that the video plays. Playback checks only the parts that the player reads.
+Large supported videos play on demand. Playback checks only the parts the player reads.
 
 Test that you can restore your files before you remove originals. For a full restore test, make a complete decrypted copy and open it.
 

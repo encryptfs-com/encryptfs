@@ -56,15 +56,14 @@ also start this server:
 
 1. Add files. Header inspection routes `.efs` containers into
    the Decrypt tab regardless of their extension. Ordinary files appear in Encrypt.
-2. Select plaintext files, enter and confirm a password, and encrypt separately or
-   as one folder. Successful inputs leave the workspace; originals on disk remain.
+2. Select files and enter the same password in both fields. Encryptfs puts the selection in one vault.
+   Successful inputs leave the workspace. Originals stay on disk.
 3. Select **Save .efs file** to download the encrypted copy. You can change its generated name first.
    The output leaves the workspace when the browser requests the download.
-4. Import encrypted containers and enter a password. Matching names appear first;
-   select only the entries you want to decrypt in the upper list. Folder contents
-   are independently selectable. Successful entries move from the upper list to the
-   lower results list; completed containers leave the workspace. Failed or cancelled
-   entries stay above. Results remain separate from Encrypt inputs.
+4. Add the encrypted vaults. Enter a password and select **Decrypt**.
+   All files from matching vaults appear in **Decrypted vaults**.
+   Large supported videos play on demand. Other vaults stay locked.
+   Failed files remain available to retry.
 5. Select a decrypted result to view it in the lower viewer. The first new result previews automatically.
    PDFs render locally to canvas with page controls. Encrypt inputs use a preview dialog.
    Search decrypted filenames and folder paths without leaving the expanded tree. Video

@@ -1,4 +1,5 @@
 import { encrypt } from '/lib/format.js';
+import { extractZip } from '/lib/zip-extract.js';
 import { pngFixture, pdfFixture } from './preview-fixtures.js';
 import { GOOGLE_DRIVE_CONFIG } from '/drive-config.js';
 import { isDriveConfigured } from '/lib/google-drive.js';
@@ -61,7 +62,7 @@ for (const width of [1280, 390, 320]) {
     app.id('encrypt-tab').dispatchEvent(new app.win.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
     assert(!app.id('decrypt-view').hidden && app.id('encrypt-view').hidden && app.doc.activeElement === app.id('decrypt-tab'), 'Keyboard tab switching failed');
     assert(app.id('file-flow').dataset.mode === 'decrypt' && app.id('file-flow').firstElementChild.classList.contains('flow-vault'), 'Decrypt diagram did not reverse');
-    assert(app.id('flow-action').textContent === 'Unlock, then decrypt', 'Decrypt diagram action incorrect');
+    assert(app.id('flow-action').textContent === 'Decrypt with a password', 'Decrypt diagram action incorrect');
     click(app.win, app.id('encrypt-tab'));
     assert(app.doc.querySelectorAll('#encrypt-view .column-headings').length === 1, 'File-list columns missing');
   });
@@ -86,12 +87,12 @@ for (const width of [1280, 390, 320]) {
   await test(`${width}px: clear workspace uses an accessible icon and delayed tooltip`, async () => {
     assert(id('clear-button').getAttribute('aria-label') === 'Clear workspace', 'Clear action lacks an accessible name');
     assert(id('clear-button').querySelector('img') && !id('clear-button').textContent.trim(), 'Clear action should be icon-only');
-    id('clear-button').focus();
+    id('clear-button').parentElement.dispatchEvent(new win.PointerEvent('pointerenter'));
     await new Promise(resolve => setTimeout(resolve, 300)); assert(id('clear-workspace-tooltip').hidden, 'Tooltip appeared too early');
     await waitFor(() => !id('clear-workspace-tooltip').hidden, 'one-second tooltip');
     doc.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     assert(id('clear-workspace-tooltip').hidden, 'Escape did not dismiss the tooltip');
-    id('clear-button').blur();
+    id('clear-button').parentElement.dispatchEvent(new win.PointerEvent('pointerleave'));
   });
   await test(`${width}px: imports, provenance, shift and keyboard selection`, async () => {
     await importFiles(['alpha.txt', 'beta.txt', 'gamma.txt'].map(name => new win.File([`Hello ${name}`], name, { type: 'text/plain' })));
@@ -116,7 +117,7 @@ for (const width of [1280, 390, 320]) {
   });
   await test(`${width}px: encrypt folder, remove plaintext, rename and export`, async () => {
     fill(win, id('encrypt-password'), firstPassword); fill(win, id('confirm-password'), firstPassword);
-    id('as-folder').checked = true; id('as-folder').dispatchEvent(new win.Event('change'));
+    assert(!id('folder-name-label').hidden, 'Multiple files should show the vault folder name');
     fill(win, id('folder-name'), 'Vacation'); submit(win, id('encrypt-form')); await idle();
     await waitFor(() => revealed.some(call => call.id === 'export-section'), 'encrypted output revealed');
     assert(id('plain-count').textContent === '0', 'Plaintext remained after success');
@@ -125,7 +126,7 @@ for (const width of [1280, 390, 320]) {
     assert(id('export-list').querySelector('.output-source').textContent.includes('Vacation (3 files)'), 'Export source identification missing');
     assert(id('export-list').querySelector('[aria-label="Encryption complete"]'), 'Encryption success check missing');
     const name = id('export-list').querySelector('input');
-    assert(/^[0-9a-f-]{36}\.efs$/.test(name.value), 'Default output is not UUID-based');
+    assert(name.value === 'Vacation.efs', 'Vault filename did not include the .efs suffix');
     fill(win, name, 'renamed'); name.dispatchEvent(new win.Event('change'));
     assert(name.value === 'renamed.efs', 'Rename did not preserve extension');
     const createURL = win.URL.createObjectURL.bind(win.URL);
@@ -133,6 +134,7 @@ for (const width of [1280, 390, 320]) {
     doc.addEventListener('click', event => { if (event.target.closest('a[download]')) event.preventDefault(); });
     click(win, id('export-list').querySelector('.export-file-button'));
     await waitFor(() => downloaded, 'captured browser download'); await idle();
+    win.URL.createObjectURL = createURL;
     assert(id('export-count').textContent === '0' && id('export-section').hidden, 'Exported output did not leave the export list');
     assert(!id('download-receipts').hidden && id('receipts-list').textContent.includes('renamed.efs'), 'Download retry receipt missing');
     click(win, id('receipts-list').querySelector('.secondary-button')); await idle();
@@ -147,38 +149,51 @@ for (const width of [1280, 390, 320]) {
     assert(!id('decrypt-view').hidden && id('encrypt-view').hidden, 'Encrypted imports did not open Decrypt');
     assert(!id('encrypted-list').textContent.includes('Vacation') && !id('encrypted-list').textContent.includes('business.txt'), 'Locked metadata leaked');
     fill(win, id('unlock-password'), firstPassword); submit(win, id('unlock-form')); await idle();
-    assert(id('encrypted-list').textContent.includes('Vacation'), 'Matching folder name not revealed');
+    assert(id('results-list').textContent.includes('Vacation'), 'Matching folder did not decrypt');
     assert(!id('encrypted-list').textContent.includes('business.txt'), 'Nonmatching name revealed');
-    assert(id('plain-count').textContent === '0', 'Unlock automatically decrypted contents');
-    assert(id('encrypted-list').firstElementChild.matches('.ready-container'), 'Ready entry did not sort first');
+    assert(id('encrypted-count').textContent === '1', 'Wrong-password vault was removed');
+    assert(id('results-count').textContent === '1' && id('results-list').querySelectorAll('[data-key]').length === 3 && id('plain-count').textContent === '0', 'Matching files did not move to the results pane');
   });
-  await test(`${width}px: selectively decrypt and preview a folder entry`, async () => {
-    const rows = [...id('encrypted-list').querySelectorAll('[data-key]')]; assert(rows.length === 3, 'Expected three folder entries');
-    click(win, rows[1]); click(win, id('decrypt-button')); await idle();
+  await test(`${width}px: automatic decryption previews and preserves explicit download selection`, async () => {
     await waitFor(() => revealed.some(call => call.id === 'results-pane'), 'decrypted output revealed');
-    await waitFor(() => id('inline-preview-content').textContent.includes('Hello beta.txt'), 'automatic preview after decryption');
-    assert(id('results-count').textContent === '1' && id('plain-count').textContent === '0', 'Decrypted files were not isolated in the results pane');
+    await waitFor(() => id('inline-preview-content').textContent.includes('Hello alpha.txt'), 'automatic preview after decryption');
+    assert(id('download-selected').disabled, 'Automatic preview should not select files for download');
     assert(id('results-list').querySelector('details'), 'Decrypted folder not expandable');
     assert(id('results-list').querySelector('.badge.decrypted'), 'Decrypted provenance missing');
-    assert(id('results-list').textContent.includes('beta.txt'), 'Wrong selected entry');
-    assert(!id('encrypted-list').textContent.includes('beta.txt'), 'Decrypted entry remained in the upper list');
-    assert(id('encrypted-list').querySelectorAll('[data-key]').length === 2, 'Remaining folder entries were not preserved');
-    assert(id('ready-count').textContent === '2 unlocked · 1 locked', 'Ready count includes moved entries');
-    assert(!id('download-selected').disabled && id('download-selected').textContent.includes('(1)'), 'Selected download scope missing');
-    click(win, id('download-selected')); await idle();
-    assert(id('results-count').textContent === '1', 'Downloading removed decrypted file');
-    fill(win, id('encrypted-search'), 'gamma');
-    assert(id('encrypted-list').querySelectorAll('[data-key]').length === 1, 'Unlocked search failed');
-    click(win, id('encrypted-select-all'));
-    assert(id('decrypt-button').textContent.includes('(1)'), 'Filtered selection included hidden files');
-    click(win, id('clear-encrypted-search'));
-    assert(id('encrypted-list').querySelectorAll('[data-key]').length === 2, 'Clearing unlocked search failed');
-    assert(id('results-list').getBoundingClientRect().top > id('encrypted-list').getBoundingClientRect().bottom, 'Results should be below encrypted sources');
-    click(win, doc.querySelector('[aria-label="Preview beta.txt"]'));
+    const row = [...id('results-list').querySelectorAll('[data-key]')].find(item => item.textContent.includes('beta.txt'));
+    click(win, row);
     await waitFor(() => id('inline-preview-content').textContent.includes('Hello beta.txt'), 'decrypted inline preview');
     assert(!id('preview-dialog').open, 'Decrypted preview should be inline');
+    assert(!id('download-selected').disabled && id('download-selected').textContent.includes('(1)'), 'Selected download scope missing');
+    click(win, id('download-selected')); await idle();
+    assert(id('results-list').querySelectorAll('[data-key]').length === 3, 'Downloading removed a decrypted file');
+    const archiveBlobs = [];
+    const archiveNames = [];
+    const createURL = win.URL.createObjectURL;
+    const captureName = event => {
+      if (event.target.matches('a[download]')) archiveNames.push(event.target.download);
+    };
+    win.URL.createObjectURL = blob => {
+      if (blob.type === 'application/zip') archiveBlobs.push(blob);
+      return createURL.call(win.URL, blob);
+    };
+    doc.addEventListener('click', captureName);
+    try {
+      click(win, id('results-select-all'));
+      assert(id('download-selected').textContent === 'Download ZIP (3)', 'ZIP action or selection count missing');
+      click(win, id('download-selected'));
+      await idle();
+      assert(archiveNames.join() === 'decrypted_files.zip' && archiveBlobs.length === 1, 'Expected one ZIP download');
+      const archived = await extractZip(archiveBlobs[0], { maxFiles: 3 });
+      assert(archived.length === 3 && await archived.find(file => file.path === 'Vacation/beta.txt')?.blob.text() === 'Hello beta.txt',
+        'ZIP did not preserve selected files and paths');
+    } finally {
+      doc.removeEventListener('click', captureName);
+      win.URL.createObjectURL = createURL;
+    }
+    click(win, id('results-select-all'));
     click(win, id('close-inline-preview'));
-    click(win, id('results-list').querySelector('[data-key]'));
+    click(win, row.isConnected ? row : [...id('results-list').querySelectorAll('[data-key]')].find(item => item.textContent.includes('beta.txt')));
     await waitFor(() => id('inline-preview-content').textContent.includes('Hello beta.txt'), 'row selection preview');
     assert(doc.documentElement.scrollWidth <= width, 'Decrypt layout overflows horizontally');
     if (width < 700) assert(id('inline-preview-content').getBoundingClientRect().top > id('results-list').getBoundingClientRect().bottom, 'Mobile preview did not stack below results');
@@ -186,27 +201,27 @@ for (const width of [1280, 390, 320]) {
   await test(`${width}px: change-password action selects decrypted data`, async () => {
     click(win, id('change-password'));
     assert(doc.activeElement === id('encrypt-password'), 'New-password input not focused');
-    assert(!id('encrypt-view').hidden && id('results-count').textContent === '0', 'Change password did not move selected results into Encrypt');
+    assert(!id('encrypt-view').hidden && id('results-list').querySelectorAll('[data-key]').length === 2, 'Change password did not move selected results into Encrypt');
     assert(id('plain-list').querySelectorAll('[data-selected="true"]').length === 1, 'Decrypted files not selected');
     assert(id('messages').textContent.includes('delete old encrypted copies'), 'Old copy responsibility missing');
   });
   await test(`${width}px: completed folders and files leave the encrypted section`, async () => {
     click(win, id('decrypt-tab'));
-    fill(win, id('results-search'), 'does-not-match');
-    click(win, id('encrypted-select-all')); click(win, id('decrypt-button')); await idle();
-    assert(id('results-search').value === '', 'Stale search hid new decrypted results');
-    assert(id('results-count').textContent === '2', 'Remaining folder entries did not move below');
     assert(id('encrypted-count').textContent === '1', 'Completed folder container remained above');
-    assert(!id('encrypted-list').textContent.includes('Vacation'), 'Completed folder tree remained above');
     click(win, doc.querySelector('[aria-label="Remove alpha.txt"]'));
     assert(!id('encrypted-list').textContent.includes('alpha.txt'), 'Removing a result resurrected its encrypted entry');
+    fill(win, id('results-search'), 'does-not-match');
     const single = await makeEfs('single.txt', 'move this file', firstPassword);
     await importFiles([new win.File([single], 'single.efs')]);
     fill(win, id('unlock-password'), firstPassword); submit(win, id('unlock-form')); await idle();
-    const row = [...id('encrypted-list').querySelectorAll('[data-key]')].find(node => node.textContent.includes('single.txt'));
-    assert(row, 'Single-file name did not unlock'); click(win, row); click(win, id('decrypt-button')); await idle();
+    assert(id('results-search').value === '', 'Stale search hid new decrypted results');
     assert(id('results-list').textContent.includes('single.txt'), 'Single file did not appear below');
     assert(!id('encrypted-list').textContent.includes('single.txt') && id('encrypted-count').textContent === '1', 'Single-file container remained above');
+    fill(win, id('unlock-password'), 'different password'); submit(win, id('unlock-form')); await idle();
+    assert(id('encrypted-pane').hidden && !id('results-pane').hidden, 'Only decrypted vaults should remain');
+    assert(id('drop-zone').dataset.empty === 'true' && id('drop-title').textContent === 'Drop .efs files to decrypt', 'Empty decrypt drop zone was lost');
+    assert(id('drop-zone').getBoundingClientRect().bottom <= id('results-pane').getBoundingClientRect().top, 'Drop zone should stay above decrypted vaults');
+    assert(id('results-count').textContent === '3', 'Decrypted vault count did not include separate vaults');
   });
   await test(`${width}px: search expands nested folder matches and restores results`, async () => {
     const folder = await encrypt([
@@ -217,20 +232,47 @@ for (const width of [1280, 390, 320]) {
     ], firstPassword, { kind: 'folder', name: 'Preview fixtures' });
     await importFiles([new win.File([folder], 'preview.efs')]);
     fill(win, id('unlock-password'), firstPassword); submit(win, id('unlock-form')); await idle();
-    click(win, id('encrypted-select-all')); click(win, id('decrypt-button')); await idle();
     await waitFor(() => id('inline-preview-content').querySelector('img')?.naturalWidth > 0, 'automatic decoded image preview');
-    const before = Number(id('results-count').textContent);
+    const before = id('results-list').querySelectorAll('[data-key]').length;
+    const resultRows = [...id('results-list').querySelectorAll('[data-key]')];
+    assert(id('result-view-toolbar').parentElement.contains(id('results-select-all')), 'View controls are outside the selection bar');
+    click(win, id('result-icon-view'));
+    assert(id('result-list-headings').hidden, 'List headings are visible in Icon view');
+    assert(resultRows.every(row => win.getComputedStyle(row).display === 'flex'), 'Icon view did not apply to every vault');
+    click(win, id('result-list-view'));
+    assert(!id('result-list-headings').hidden, 'List view did not restore column headings');
+    assert(id('results-search-panel').hidden, 'Search should start collapsed');
+    click(win, id('result-search-button'));
+    assert(!id('results-search-panel').hidden && doc.activeElement === id('results-search'), 'Search button did not open and focus the field');
+    const checkInlineSearch = () => {
+      const field = id('results-search-panel');
+      const button = id('result-search-button');
+      assert(field.nextElementSibling === button && button.getAttribute('aria-expanded') === 'true', 'Search field is outside the active toolbar');
+      const fieldBounds = field.getBoundingClientRect();
+      const buttonBounds = button.getBoundingClientRect();
+      assert(id('results-search').getBoundingClientRect().width >= 40 && fieldBounds.right <= buttonBounds.left &&
+        fieldBounds.top < buttonBounds.bottom && fieldBounds.bottom > buttonBounds.top, 'Search field did not expand inline to the left');
+    };
+    checkInlineSearch();
     const search = query => fill(win, id('results-search'), query);
     search('nested/dot');
     assert(id('results-list').querySelectorAll('[data-key]').length === 1, 'Search did not filter nested filenames');
     assert([...id('results-list').querySelectorAll('details')].every(node => node.open), 'Matching ancestor folders did not expand');
     assert(id('results-list').textContent.includes('albums') && id('results-list').textContent.includes('nested'), 'Search lost the folder tree');
+    click(win, id('result-icon-view'));
+    await waitFor(() => id('results-list').querySelector('.file-thumbnail canvas'), 'thumbnail in filtered vault');
+    click(win, id('result-list-view'));
     search('PREVIEW FIXTURES');
     assert(id('results-list').querySelectorAll('[data-key]').length === 4, 'Root folder search missed descendants');
+    search('business.txt');
+    assert(id('results-list').querySelectorAll('[data-key]').length === 1 &&
+      id('results-list').textContent.includes('business.txt'), 'Search did not cover a different vault');
     search('no matching file here');
     assert(id('results-list').textContent.includes('No matching files'), 'Empty search state missing');
-    click(win, id('clear-results-search'));
-    assert(id('results-list').querySelectorAll('[data-key]').length === before, 'Clearing search did not restore results');
+    checkInlineSearch();
+    assert(doc.activeElement === id('results-search'), 'Search lost focus after filtering');
+    id('results-search').dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    assert(id('results-search-panel').hidden && id('results-list').querySelectorAll('[data-key]').length === before, 'Closing search did not restore results');
     assert(doc.documentElement.scrollWidth <= width, 'Search controls overflow');
   });
   await test(`${width}px: PDF preview paints pages and checkbox selection opens it`, async () => {
@@ -263,7 +305,6 @@ for (const width of [1280, 390, 320]) {
   await test(`${width}px: cancellation preserves inputs for retry`, async () => {
     click(win, doc.querySelector('[aria-label="Preview healthy.txt"]').closest('[data-key]'));
     fill(win, id('encrypt-password'), firstPassword); fill(win, id('confirm-password'), firstPassword);
-    id('as-folder').checked = false;
     const before = id('plain-count').textContent;
     submit(win, id('encrypt-form')); click(win, id('cancel-button')); await idle();
     assert(id('plain-count').textContent === before, 'Cancelled encryption removed inputs');
@@ -280,7 +321,7 @@ for (const width of [1280, 390, 320]) {
   await test(`${width}px: mixed import notification reports successfully routed counts`, async () => {
     const encrypted = await makeEfs('count-test.txt', 'encrypted', firstPassword);
     await importFiles([
-      new win.File(['ordinary'], 'ordinary.efs'),
+      new win.File(['ordinary'], 'ordinary.txt'),
       new win.File([encrypted], 'misleading.txt'),
       new win.File(['invalid'], '../invalid-count.txt')
     ]);

@@ -1,7 +1,8 @@
+import { createBlobSink } from './lib/output-sinks.js';
 import { createOutputBatch } from './lib/disk-output.js';
 import { createEncryptedSession } from './lib/encrypted-storage.js';
 import { DownloadReceipts } from './lib/download-receipts.js';
-import { unlockedEntries, compareNames, batchProgress, contentProgress, isDevelopmentHost } from './lib/workspace-view.js';
+import { compareNames, contentProgress, isDevelopmentHost } from './lib/workspace-view.js';
 import { OneDriveImportSource } from './lib/onedrive.js';
 import { chooseOneDriveFiles } from './lib/onedrive-picker.js';
 import { ONEDRIVE_CONFIG } from './onedrive-config.js';
@@ -10,6 +11,7 @@ import { LocalImportSource, LocalDownloadDestination } from './lib/transfers.js'
 import { detectPreview, formatVideoDuration, readVideoDuration } from './lib/previews.js';
 import { openVideoPreview, videoType } from './lib/video-preview.js';
 import { createPdfPreview } from './lib/pdf-preview.js';
+import { observeThumbnails } from './lib/result-thumbnails.js';
 import { filterResults } from './lib/file-search.js';
 import { GoogleDriveImportSource } from './lib/google-drive.js';
 import { GOOGLE_DRIVE_CONFIG } from './drive-config.js';
@@ -18,7 +20,7 @@ import { DROPBOX_CONFIG } from './dropbox-config.js';
 import { attachDelayedTooltip } from './lib/delayed-tooltip.js';
 
 const $ = id => document.getElementById(id);
-const state = { plain: [], encrypted: [], groups: [], plainSelection: new Set(), resultsSelection: new Set(), encryptedSelection: new Set(), activeTab: 'encrypt', resultsQuery: '', encryptedQuery: '', descending: false, failures: [], busy: false, cancelled: false, request: null, anchors: {}, previewURL: null };
+const state = { plain: [], encrypted: [], groups: [], plainSelection: new Set(), resultsSelection: new Set(), activeTab: 'encrypt', resultsQuery: '', failures: [], busy: false, cancelled: false, request: null, anchors: {}, previewURL: null };
 const imports = new LocalImportSource();
 const downloads = new LocalDownloadDestination();
 const receipts = new DownloadReceipts({ onChange: () => { renderReceipts(); updateControls(); } });
@@ -26,6 +28,7 @@ const drive = new GoogleDriveImportSource(GOOGLE_DRIVE_CONFIG);
 const dropbox = new DropboxImportSource(DROPBOX_CONFIG);
 const onedrive = new OneDriveImportSource(ONEDRIVE_CONFIG, { select: chooseOneDriveFiles });
 let providerController;
+let zipDownloadController;
 const videoPreviewThreshold = 64 * 1024 * 1024;
 const storageRetryFiles = new Set();
 let encryptedSessionPromise; let encryptedSessionGeneration = 0;
@@ -47,6 +50,9 @@ const clearTooltip = attachDelayedTooltip($('clear-button'), $('clear-workspace-
 attachDelayedTooltip($('import-drive'), $('drive-import-tooltip'), { delay: 150 });
 let worker; let sequence = 0; const pending = new Map();
 const iconPaths = {
+  list: '<path d="M8 6h12M8 12h12M8 18h12M4 6h.1M4 12h.1M4 18h.1"/>',
+  grid: '<rect x="4" y="4" width="6" height="6"/><rect x="14" y="4" width="6" height="6"/><rect x="4" y="14" width="6" height="6"/><rect x="14" y="14" width="6" height="6"/>',
+  search: '<circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 5 5"/>',
   eye: '<path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>',
   extract: '<path d="M4 9h16v12H4zM3 4h18v5H3zM12 11v6m-3-3 3 3 3-3"/>',
   download: '<path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/>',
@@ -67,7 +73,6 @@ function formatSize(n) {
   return `${(n / 1048576).toFixed(1)} MiB`;
 }
 const basename = path => path.split('/').at(-1);
-const fileKey = (entry, index) => `${entry.id}:${index}`;
 let notificationTimer;
 function clearNotification() {
   clearTimeout(notificationTimer); $('messages').replaceChildren();
@@ -143,27 +148,23 @@ function removePlain(id) {
   if (state.busy) return;
   if (durationProbe?.file.id === id) durationProbe.controller.abort();
   storageRetryFiles.delete(id);
-  closePreview(); state.plain = state.plain.filter(file => file.id !== id); state.plainSelection.delete(id); state.resultsSelection.delete(id); render();
+  const removed = state.plain.find(file => file.id === id);
+  closePreview(); state.plain = state.plain.filter(file => file.id !== id); state.plainSelection.delete(id); state.resultsSelection.delete(id);
+  if (removed?.streamType) releaseVaultIfUnused(removed.sourceId);
+  render();
 }
 function removeEncrypted(id) {
   if (state.busy) return;
-  worker.postMessage({ action: 'release', payload: { id } });
+  releaseVaultIfUnused(id);
   state.encrypted = state.encrypted.filter(file => file.id !== id);
-  for (const key of state.encryptedSelection) if (key.startsWith(`${id}:`)) state.encryptedSelection.delete(key);
   render();
 }
-function selectedOnDemandVideo() {
-  if (state.encryptedSelection.size !== 1) return;
-  for (const file of state.encrypted) {
-    const index = file.manifest?.entries.findIndex((_, index) => state.encryptedSelection.has(fileKey(file, index)));
-    if (index === undefined || index < 0) continue;
-    const entry = file.manifest.entries[index];
-    const type = entry.size >= videoPreviewThreshold && videoType(entry);
-    if (type) return { file, item: { ...entry, index }, type };
-    return;
+function releaseVaultIfUnused(id) {
+  if (id && !state.plain.some(file => file.sourceId === id && file.streamType)) {
+    worker.postMessage({ action: 'release', payload: { id } });
   }
 }
-const selectionFor = area => area === 'plain' ? state.plainSelection : area === 'results' ? state.resultsSelection : state.encryptedSelection;
+const selectionFor = area => area === 'plain' ? state.plainSelection : state.resultsSelection;
 const listFor = area => $(`${area === 'plain' ? 'plain' : area === 'results' ? 'results' : 'encrypted'}-list`);
 const filesFor = area => state.plain.filter(file => file.location === (area === 'results' ? 'results' : 'encrypt'));
 function setActiveTab(tab, focus = false) {
@@ -179,26 +180,32 @@ function setActiveTab(tab, focus = false) {
     flow.append(...(tab === 'encrypt' ? [files, bridge, vault] : [vault, bridge, files]));
   }
   flow.dataset.mode = tab;
-  $('file-flow').setAttribute('aria-label', tab === 'encrypt' ? 'Encrypt photos, videos, and documents into .efs vaults' : 'Unlock and decrypt .efs vaults into photos, videos, and documents');
-  $('flow-action').textContent = tab === 'encrypt' ? 'Encrypt with a password' : 'Unlock, then decrypt';
+  $('file-flow').setAttribute('aria-label', tab === 'encrypt' ? 'Encrypt photos, videos, and documents into .efs vaults' : 'Decrypt .efs vaults into photos, videos, and documents');
+  $('flow-action').textContent = tab === 'encrypt' ? 'Encrypt with a password' : 'Decrypt with a password';
   const empty = tab === 'encrypt'
     ? !filesFor('plain').length && !state.groups.length
     : !state.encrypted.length && !filesFor('results').length;
+  const dropEmpty = tab === 'decrypt' ? !state.encrypted.length : empty;
   $('workspace').dataset.empty = String(empty);
+  $('drop-zone').dataset.empty = String(dropEmpty);
   $('drop-title').textContent = tab === 'encrypt'
     ? (empty ? 'Drop files to encrypt' : 'Drop more files')
-    : (empty ? 'Drop .efs files to decrypt' : 'Drop more .efs files');
-  $('drop-description').textContent = empty ? 'Browse files' : '';
+    : (dropEmpty ? 'Drop .efs files to decrypt' : 'Drop more .efs files');
+  $('drop-description').textContent = dropEmpty ? 'Browse files' : '';
   if (focus) $(`${tab}-tab`).focus();
 }
-function selectableRow({ key, name, size, badge, decrypted = false, area, preview, play = false, extract, download, remove, type, duration, disabled = false }) {
+function selectableRow({ key, name, size, badge, decrypted = false, area, preview, extract, download, remove, type, duration, disabled = false }) {
   const selection = selectionFor(area);
   const row = element('div', `file-row${selection.has(key) ? ' selected' : ''}`);
   row.dataset.key = key; row.setAttribute('role', 'group'); row.dataset.selected = String(selection.has(key)); row.setAttribute('aria-label', `${name}, ${badge}, ${formatSize(size)}`); row.setAttribute('aria-disabled', String(disabled)); row.tabIndex = disabled ? -1 : 0;
   const checkbox = element('input'); checkbox.type = 'checkbox'; checkbox.checked = selection.has(key); checkbox.disabled = state.busy || disabled; checkbox.tabIndex = 0; checkbox.setAttribute('aria-label', `Select ${name}`);
   const nameCell = element('div', 'file-name-cell');
   const fileName = element('span', 'file-name', name); fileName.title = name;
-  nameCell.append(checkbox, element('span', 'file-icon', type?.startsWith('image/') ? '▧' : type?.startsWith('video/') ? '▷' : '▤'), fileName);
+  const fileIcon = element('span', 'file-icon', type?.startsWith('image/') ? '▧' : type?.startsWith('video/') ? '▷' : '▤');
+  fileIcon.setAttribute('aria-hidden', 'true');
+  const graphic = area === 'results' ? element('span', 'file-thumbnail') : fileIcon;
+  if (graphic !== fileIcon) graphic.append(fileIcon);
+  nameCell.append(checkbox, graphic, fileName);
   if (area === 'results') {
     const length = element('span', 'file-duration', duration || '');
     length.hidden = !duration;
@@ -209,13 +216,7 @@ function selectableRow({ key, name, size, badge, decrypted = false, area, previe
   status.append(element('span', `badge ${decrypted ? 'decrypted' : area === 'encrypted' ? 'ready' : ''}`, badge));
   row.append(nameCell, status, element('span', 'file-size', formatSize(size)));
   const actions = element('div', 'row-actions');
-  if (preview && play) {
-    const button = element('button', 'secondary-button play-file-button', 'Play');
-    button.type = 'button';
-    button.setAttribute('aria-label', `Play ${name}`);
-    button.onclick = event => { event.stopPropagation(); preview(); };
-    actions.append(button);
-  } else if (preview) actions.append(iconButton('eye', `Preview ${name}`, preview));
+  if (preview) actions.append(iconButton('eye', `Preview ${name}`, preview));
   if (extract) actions.append(iconButton('extract', `Extract ZIP ${name}`, extract));
   if (download) actions.append(iconButton('download', `Download ${name}`, download));
   if (remove) actions.append(iconButton('remove', `Remove ${name}`, remove));
@@ -226,8 +227,10 @@ function selectableRow({ key, name, size, badge, decrypted = false, area, previe
     if (event.target !== row || state.busy || disabled) return;
     if (event.key === ' ' || event.key === 'Enter') { event.preventDefault(); selectRow(area, key, event, row); }
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') { event.preventDefault(); selectAll(area, true); }
-    if (['ArrowDown', 'ArrowUp'].includes(event.key)) {
-      event.preventDefault(); const list = visibleRows(area); const next = list[list.indexOf(row) + (event.key === 'ArrowDown' ? 1 : -1)];
+    if (['ArrowDown', 'ArrowUp'].includes(event.key) ||
+        (row.closest('.icon-layout') && ['ArrowRight', 'ArrowLeft'].includes(event.key))) {
+      const step = ['ArrowDown', 'ArrowRight'].includes(event.key) ? 1 : -1;
+      event.preventDefault(); const list = visibleRows(area); const next = list[list.indexOf(row) + step];
       if (next) { next.focus(); selectRow(area, next.dataset.key, event, next); }
     }
   };
@@ -254,7 +257,7 @@ function selectRow(area, key, event, row) {
   }
 }
 function allKeys(area) {
-  return area !== 'encrypted' ? (area === 'results' ? filterResults(filesFor(area), state.resultsQuery) : filesFor(area)).map(file => file.id) : state.encrypted.flatMap(file => unlockedEntries(file, state.encryptedQuery).map(entry => fileKey(file, entry.index)));
+  return (area === 'results' ? filterResults(filesFor(area), state.resultsQuery) : filesFor(area)).map(file => file.id);
 }
 function selectAll(area, selected) {
   const selection = selectionFor(area);
@@ -278,75 +281,109 @@ function tree(parent, items, rowFactory) {
   }
   walk(parent, root);
 }
+let stopResultThumbnails;
+function refreshResultThumbnails() {
+  stopResultThumbnails?.();
+  const list = $('results-list');
+  stopResultThumbnails = list.classList.contains('icon-layout') ? observeThumbnails(list, filesFor('results'),
+    (file, signal) => openVideoPreview(worker, { id: file.sourceId, index: file.sourceIndex, type: file.streamType }, signal)) : undefined;
+}
+function setResultView(mode) {
+  const icons = mode === 'grid';
+  $('results-list').classList.toggle('icon-layout', icons);
+  $('result-list-view').setAttribute('aria-pressed', String(!icons));
+  $('result-icon-view').setAttribute('aria-pressed', String(icons));
+  $('result-list-headings').hidden = icons;
+  refreshResultThumbnails();
+}
+function initResultToolbar() {
+  const list = iconButton('list', 'List view', () => setResultView('list'));
+  const grid = iconButton('grid', 'Icon view', () => setResultView('grid'));
+  list.id = 'result-list-view';
+  grid.id = 'result-icon-view';
+  $('result-view-controls').append(list, grid);
+  const search = iconButton('search', 'Search decrypted files', () => setResultSearchOpen($('results-search-panel').hidden));
+  search.id = 'result-search-button';
+  search.classList.add('result-search-button');
+  search.setAttribute('aria-controls', 'results-search-panel');
+  search.setAttribute('aria-expanded', 'false');
+  $('result-view-toolbar').append(search);
+  setResultView('list');
+}
+function setResultSearchOpen(open, restoreFocus = true) {
+  const panel = $('results-search-panel');
+  const input = $('results-search');
+  const button = $('result-search-button');
+  panel.hidden = !open;
+  button.setAttribute('aria-expanded', String(open));
+  if (open) {
+    input.focus({ preventScroll: true });
+  } else if (restoreFocus) {
+    if (input.value) {
+      input.value = '';
+      input.dispatchEvent(new Event('input'));
+    }
+    button.focus({ preventScroll: true });
+  }
+}
 function renderPlain(area = 'plain') {
-  const list = listFor(area); list.replaceChildren(); const files = (area === 'results' ? filterResults(filesFor(area), state.resultsQuery) : filesFor(area)).sort(compareNames);
+  const results = area === 'results';
+  const allFiles = filesFor(area);
+  const files = (results ? filterResults(allFiles, state.resultsQuery) : allFiles).sort(compareNames);
+  const list = listFor(area);
+  if (results) {
+    stopResultThumbnails?.();
+    stopResultThumbnails = undefined;
+  }
+  list.replaceChildren();
   if (!files.length) {
-    if (area === 'results' && state.resultsQuery.trim() && filesFor('results').length) { empty(list, '⌕', 'No matching files', 'Try a different filename or folder name.'); return; }
-    empty(list, area === 'results' ? '▤' : '＋', area === 'results' ? 'Decrypted files will appear here' : 'Add files to encrypt',
-      area === 'results' ? 'Unlock names in the list above, then decrypt the files you want to see.' : 'Drop files or use Add files.');
+    if (results && state.resultsQuery.trim() && allFiles.length) { empty(list, '⌕', 'No matching files', 'Try a different filename or folder name.'); return; }
+    empty(list, results ? '▤' : '＋', results ? 'Decrypted files will appear here' : 'Add files to encrypt',
+      results ? 'Enter a password to open matching vaults.' : 'Drop files or use Add files.');
     return;
   }
   const row = file => {
     const name = basename(file.path);
-    const zip = /\.zip$/iu.test(name) || file.type === 'application/zip';
-    return selectableRow({ key: file.id, name, size: file.blob.size,
-      badge: file.origin === 'decrypted' ? 'Decrypted' : zip ? 'ZIP archive' : 'Imported',
+    const zip = !file.streamType && (/\.zip$/iu.test(name) || file.type === 'application/zip');
+    return selectableRow({ key: file.id, name, size: file.blob?.size ?? file.size,
+      badge: file.streamType ? 'On-demand video' : file.origin === 'decrypted' ? 'Decrypted' : zip ? 'ZIP archive' : 'Imported',
       decrypted: file.origin === 'decrypted', area, type: file.type, duration: file.duration,
       preview: zip ? undefined : () => previewFile(file), extract: zip ? () => extractArchive(file, area) : undefined,
-      download: () => downloads.write({ blob: file.blob, name }), remove: () => removePlain(file.id) });
+      download: () => file.streamType ? downloadResults([file]) : downloads.write({ blob: file.blob, name }),
+      remove: () => removePlain(file.id) });
   };
   const groups = new Map();
+  const loose = results ? element('div', 'loose-results') : list;
   for (const file of files) {
-    if (!file.group) list.append(row(file));
+    if (!file.group) loose.append(row(file));
     else { if (!groups.has(file.group)) groups.set(file.group, []); groups.get(file.group).push(file); }
   }
+  if (results && loose.childElementCount) list.append(loose);
   for (const members of groups.values()) {
     const details = element('details', 'file-group'); details.open = true;
-    const summary = element('summary', '', `▱ ${members[0].rootName}`); summary.append(element('span', `badge ${members[0].origin === 'decrypted' ? 'decrypted' : ''}`, members[0].origin === 'decrypted' ? 'Decrypted' : 'Imported'));
-    const children = element('div', 'tree'); tree(children, members, row); details.append(summary, children); list.append(details);
+    const representative = members[0];
+    const decrypted = representative.origin === 'decrypted';
+    const summary = element('summary', '', `▱ ${representative.rootName}`);
+    summary.append(element('span', decrypted ? 'badge decrypted' : 'badge', decrypted ? 'Decrypted' : 'Imported'));
+    const children = element('div', 'tree'); tree(children, members, row); details.append(summary, children);
+    list.append(details);
   }
+  if (results) refreshResultThumbnails();
 }
 function renderEncrypted() {
   const list = $('encrypted-list'); list.replaceChildren();
-  if (!state.encrypted.length) { empty(list, '◇', 'No encrypted files', 'Add .efs files to unlock their names and choose what to decrypt.'); return; }
-  const visibleUnlocked = state.encrypted.reduce((sum, file) => sum + unlockedEntries(file, state.encryptedQuery).length, 0);
-  if (state.encryptedQuery.trim() && !visibleUnlocked) list.append(element('p', 'search-hint', 'No matching unlocked filenames. Locked filenames cannot be searched.'));
-  const sorted = [...state.encrypted].sort((a, b) => Number(Boolean(b.manifest)) - Number(Boolean(a.manifest)) || compareNames({ name: a.manifest?.name || a.name }, { name: b.manifest?.name || b.name }) * (state.descending ? -1 : 1));
-  for (const file of sorted) {
-    if (!file.manifest) {
-      const row = element('div', 'file-row locked-row');
-      const nameCell = element('div', 'file-name-cell'); const name = element('span', 'file-name', file.name); name.title = file.name;
-      nameCell.append(element('span', 'file-icon', '◇'), name);
-      const status = element('div', 'file-status'); status.append(element('span', `badge${file.error ? ' error' : ''}`, file.error ? 'Check failed' : file.matchNote || 'Locked'));
-      const actions = element('div', 'row-actions'); actions.append(iconButton('remove', `Remove ${file.name}`, () => removeEncrypted(file.id)));
-      row.append(nameCell, status, element('span', 'file-size', formatSize(file.file.size)), actions); list.append(row);
-      if (file.error) list.append(element('p', 'row-error', file.error));
-    } else {
-      const available = unlockedEntries(file, state.encryptedQuery, state.descending);
-      if (!available.length) continue;
-      const row = item => {
-        const type = item.size && videoType(item);
-        return selectableRow({ key: fileKey(file, item.index), name: basename(item.path), size: item.size, badge: 'Ready to decrypt', area: 'encrypted', type: type || item.type,
-          preview: type ? () => previewUnlockedVideo(file, item, type) : undefined, play: Boolean(type) });
-      };
-      if (file.manifest.kind === 'file') {
-        const wrapper = element('div'); const line = row(available[0]);
-        line.querySelector('.row-actions').append(iconButton('remove', `Remove ${file.manifest.name}`, () => removeEncrypted(file.id))); wrapper.append(line); list.append(wrapper);
-      } else {
-        const details = element('details', 'file-group ready-container'); details.open = true;
-        const summary = element('summary', '', `▱ ${file.manifest.name}`); summary.append(element('span', 'badge ready', 'Ready to decrypt'));
-        const heading = element('div', 'folder-row-heading'); const select = element('input'); select.type = 'checkbox'; select.disabled = state.busy;
-        select.setAttribute('aria-label', `Select folder ${file.manifest.name}`);
-        select.disabled = state.busy || !available.length;
-        select.checked = available.length > 0 && available.every(entry => state.encryptedSelection.has(fileKey(file, entry.index)));
-        select.indeterminate = available.some(entry => state.encryptedSelection.has(fileKey(file, entry.index))) && !select.checked;
-        select.onchange = () => { available.forEach(entry => select.checked ? state.encryptedSelection.add(fileKey(file, entry.index)) : state.encryptedSelection.delete(fileKey(file, entry.index))); render(); };
-        heading.append(select, element('span', '', `${available.length} files remaining`), iconButton('remove', `Remove ${file.manifest.name}`, () => removeEncrypted(file.id)));
-        const children = element('div', 'tree'); tree(children, available, row);
-        details.append(summary, heading, children); list.append(details);
-      }
-      if (file.error) list.append(element('p', 'row-error', file.error));
-    }
+  for (const file of [...state.encrypted].sort(compareNames)) {
+    const row = element('div', 'file-row locked-row');
+    const nameCell = element('div', 'file-name-cell');
+    const name = element('span', 'file-name', file.name); name.title = file.name;
+    nameCell.append(element('span', 'file-icon', '◇'), name);
+    const status = element('div', 'file-status');
+    status.append(element('span', `badge${file.error ? ' error' : ''}`, file.error ? 'Decryption incomplete' : file.matchNote || 'Locked'));
+    const actions = element('div', 'row-actions');
+    actions.append(iconButton('remove', `Remove ${file.name}`, () => removeEncrypted(file.id)));
+    row.append(nameCell, status, element('span', 'file-size', formatSize(file.file.size)), actions);
+    list.append(row);
+    if (file.error) list.append(element('p', 'row-error', file.error));
   }
 }
 async function exportFiles(group, files) {
@@ -396,67 +433,52 @@ function renderExports() {
       button.setAttribute('aria-label', `Save encrypted file from ${file.sourceName}`); button.onclick = () => exportFiles(group, [file]);
       entry.append(info, button); box.append(entry);
     }
-    if (!group.savedTo && group.files.length > 1) {
-      const button = element('button', 'secondary-button', 'Save all files in this group'); button.disabled = state.busy;
-      button.onclick = () => exportFiles(group, [...group.files]); box.append(button);
-    }
     if (!group.savedTo) box.append(element('p', 'export-caption', 'Check your browser downloads after saving. Keep your password. There is no password recovery.'));
     list.append(box);
   }
 }
 function updateControls() {
   const busy = state.busy;
-  const ready = allKeys('encrypted');
-  $('plain-count').textContent = filesFor('plain').length; $('results-count').textContent = filesFor('results').length; $('encrypted-count').textContent = state.encrypted.length;
+  const decryptedFiles = filesFor('results');
+  const decryptedVaultCount = new Set(decryptedFiles.map(file => file.sourceId)).size;
+  $('plain-count').textContent = filesFor('plain').length;
+  $('results-count').textContent = decryptedVaultCount;
+  $('encrypted-count').textContent = state.encrypted.length;
   $('export-count').textContent = state.groups.reduce((sum, g) => sum + g.files.length, 0);
   const outputCount = Number($('export-count').textContent);
   const outputLink = $('encrypted-output-link');
   outputLink.hidden = !outputCount;
   outputLink.textContent = `Go to encrypted files (${outputCount}) ↓`;
   $('plain-size').textContent = formatSize(filesFor('plain').reduce((sum, f) => sum + f.blob.size, 0));
-  const totalUnlocked = state.encrypted.reduce((sum, file) => sum + unlockedEntries(file).length, 0);
-  const lockedCount = state.encrypted.filter(file => !file.manifest).length;
   $('plain-pane').hidden = !filesFor('plain').length;
   $('encrypted-pane').hidden = !state.encrypted.length;
-  $('encrypted-search-tools').hidden = !totalUnlocked;
-  $('encrypted-select-all').hidden = !totalUnlocked;
-  $('decrypt-actions').hidden = !totalUnlocked;
-  $('encrypted-instructions').textContent = lockedCount
-    ? 'Enter the vault password to reveal the original filenames.'
-    : 'Play a supported video or select files to decrypt.';
-  $('ready-count').textContent = `${totalUnlocked} unlocked · ${lockedCount} locked`;
-  $('clear-encrypted-search').hidden = !state.encryptedQuery;
-  $('encrypted-search-summary').textContent = state.encryptedQuery.trim() ? `${ready.length} of ${totalUnlocked} unlocked files · locked names cannot be searched` : '';
-  $('sort-encrypted').textContent = state.descending ? 'Name ↓' : 'Name ↑';
-  $('sort-encrypted').setAttribute('aria-label', `Sort unlocked filenames ${state.descending ? 'ascending' : 'descending'}`);
-  const resultTotal = filesFor('results').length;
+  const resultTotal = decryptedFiles.length;
   $('results-pane').hidden = !resultTotal;
+  if (!resultTotal) setResultSearchOpen(false, false);
   $('results-search-summary').textContent = state.resultsQuery.trim() ? `${filterResults(filesFor('results'), state.resultsQuery).length} of ${resultTotal} files` : '';
   $('clear-results-search').hidden = !state.resultsQuery;
-  for (const area of ['plain', 'encrypted', 'results']) {
+  for (const area of ['plain', 'results']) {
     const input = $(`${area}-select-all`);
     const selection = selectionFor(area);
     const keys = allKeys(area); input.checked = keys.length > 0 && keys.every(key => selection.has(key));
     input.indeterminate = selection.size > 0 && !input.checked; input.disabled = busy || !keys.length;
   }
   $('encrypt-button').disabled = busy || !state.plainSelection.size;
+  $('folder-name-label').hidden = state.plainSelection.size < 2;
   $('encrypt-storage-retry').hidden = typeof window.showDirectoryPicker !== 'function' ||
     !filesFor('plain').some(file => state.plainSelection.has(file.id) && storageRetryFiles.has(file.id));
   $('encrypt-to-folder').disabled = busy;
-  $('decrypt-button').disabled = busy || !state.encryptedSelection.size;
-  const onDemand = selectedOnDemandVideo();
-  $('decrypt-button').textContent = onDemand ? 'Preview on demand' : `Decrypt selected${state.encryptedSelection.size ? ` (${state.encryptedSelection.size})` : ''} ↓`;
-  $('unlock-button').disabled = busy || !state.encrypted.some(file => !file.manifest);
-  $('unlock-form').hidden = !lockedCount;
-  $('decrypt-selection-summary').textContent = onDemand ? '1 selected · Decrypt during playback' :
-    state.encryptedSelection.size ? `${state.encryptedSelection.size} selected · Decrypt to view below` : 'Select unlocked files to decrypt.';
+  $('unlock-button').disabled = busy || !state.encrypted.length;
+  $('unlock-form').hidden = !state.encrypted.length;
   const selectedResults = filesFor('results').filter(file => state.resultsSelection.has(file.id));
   $('change-password').disabled = busy || !selectedResults.length;
   $('download-selected').disabled = busy || !selectedResults.length;
-  $('results-selection-summary').textContent = selectedResults.length ? `${selectedResults.length} selected` : 'Select files to download or re-encrypt.';
-  $('download-selected').textContent = `Download selected${selectedResults.length ? ` (${selectedResults.length})` : ''}`;
-  $('change-password').textContent = `Re-encrypt selected${selectedResults.length ? ` (${selectedResults.length})` : ''}…`;
-  for (const id of ['encrypt-password', 'confirm-password', 'unlock-password', 'as-folder', 'folder-name', 'clear-button', 'add-files', 'import-drive', 'disconnect-drive', 'import-dropbox', 'import-onedrive']) $(id).disabled = busy;
+  $('results-selection-summary').textContent = selectedResults.length ? `${selectedResults.length} selected` : 'Select files to download or create a vault.';
+  $('download-selected').textContent = selectedResults.length > 1
+    ? `Download ZIP (${selectedResults.length})`
+    : selectedResults.length ? 'Download selected (1)' : 'Download selected';
+  $('change-password').textContent = `Create vault${selectedResults.length ? ` (${selectedResults.length})` : ''}`;
+  for (const id of ['encrypt-password', 'confirm-password', 'unlock-password', 'folder-name', 'clear-button', 'add-files', 'import-drive', 'disconnect-drive', 'import-dropbox', 'import-onedrive']) $(id).disabled = busy;
   for (const [id, source] of [['import-drive', drive], ['import-dropbox', dropbox], ['import-onedrive', onedrive]]) {
     $(id).hidden = !source.configured && !isDevelopmentHost(location.hostname);
     $(id).classList.toggle('provider-unconfigured', !source.configured);
@@ -482,6 +504,8 @@ function updateControls() {
   for (const button of document.querySelectorAll('#receipts-list button')) button.disabled = busy;
   setActiveTab(state.activeTab);
   for (const button of document.querySelectorAll('.row-actions button')) button.disabled = busy;
+  for (const button of document.querySelectorAll('.result-view-controls button')) button.disabled = busy;
+  $('result-search-button').disabled = busy;
 }
 function render() {
   renderPlain(); renderPlain('results'); renderEncrypted(); renderExports(); renderReceipts(); renderFailures(); updateControls();
@@ -498,7 +522,7 @@ function showResultDuration(file, duration) {
 async function readResultDurations() {
   if (durationProbe) return;
   while (!state.busy) {
-    const file = filesFor('results').find(item => !item.duration && !durationProbed.has(item) &&
+    const file = filesFor('results').find(item => item.blob && !item.duration && !durationProbed.has(item) &&
       (videoType(item) || item.type?.startsWith('video/')));
     if (!file) return;
     durationProbed.add(file);
@@ -612,6 +636,33 @@ async function importProvider(source, name, iconName, prepareButton) {
 const importDrive = () => importProvider(drive, 'Google Drive', 'Drive', $('import-drive'));
 const importDropbox = () => importProvider(dropbox, 'Dropbox', 'Dropbox');
 
+function vaultEntries(files) {
+  const paths = uniqueOutputPaths(files);
+  return files.map((file, index) => ({
+    path: paths[index], blob: file.blob, type: file.type, lastModified: file.lastModified
+  }));
+}
+
+function uniqueOutputPaths(files, pathKey = path => path) {
+  const names = files.map(file => files.length > 1 && file.group ? `${file.rootName}/${file.path}` : basename(file.path));
+  const roots = new Set(names.map(name => pathKey(name.split('/')[0])));
+  const paths = new Set();
+  const directories = new Set();
+  let extraFolder = 'Additional files';
+  for (let number = 2; roots.has(pathKey(extraFolder)); number++) extraFolder = `Additional files ${number}`;
+  return names.map((name, index) => {
+    const key = pathKey(name);
+    const parts = key.split('/');
+    const parents = parts.slice(0, -1).map((_, depth) => parts.slice(0, depth + 1).join('/'));
+    if (!safePath(name) || paths.has(key) || directories.has(key) || parents.some(parent => paths.has(parent))) {
+      return `${extraFolder}/${index + 1}/${basename(name)}`;
+    }
+    paths.add(key);
+    for (const parent of parents) directories.add(parent);
+    return name;
+  });
+}
+
 async function encryptSelected(event) {
   event.preventDefault();
   const saveToFolder = event.submitter?.id === 'encrypt-to-folder';
@@ -619,8 +670,10 @@ async function encryptSelected(event) {
   if (state.busy || !selected.length) return;
   const password = $('encrypt-password').value;
   if (password !== $('confirm-password').value) { $('confirm-password').setCustomValidity('Passwords do not match.'); $('confirm-password').reportValidity(); return; }
-  const folder = $('as-folder').checked; const folderName = $('folder-name').value;
-  if (folder && (!safePath(folderName) || folderName.includes('/'))) { message('Choose a valid folder name.', true); return; }
+  const folder = selected.length > 1;
+  const folderName = $('folder-name').value.trim().replace(/\.efs$/iu, '') || 'encrypted_vault';
+  const vaultName = `${folderName}.efs`;
+  if (folder && (!safePath(folderName) || !safePath(vaultName) || folderName.includes('/'))) { message('Choose a valid vault filename.', true); return; }
   const totalBytes = selected.reduce((sum, file) => sum + file.blob.size, 0);
   let produced = false;
   await operation('Encrypting', async () => {
@@ -628,45 +681,35 @@ async function encryptSelected(event) {
     checkCancelled();
     $('encrypt-password').value = ''; $('confirm-password').value = '';
     const output = parent ? await createOutputBatch(parent) : null; checkCancelled();
-    const group = { id: crypto.randomUUID(), number: ++encryptionNumber, files: [], savedTo: output && `${parent.name}/${output.name}` };
-    const batches = folder ? [selected] : selected.map(file => [file]); const errors = [];
-    let processedBytes = 0;
-    for (let index = 0; index < batches.length; index++) {
-      checkCancelled(); const batch = batches[index];
-      progress(`Encrypting file ${index + 1} of ${batches.length}`, contentProgress(processedBytes, totalBytes, { phase: 'Starting' }));
-      try {
-        const entries = batch.map(file => ({ path: folder ? (file.group ? `${file.rootName}/${file.path}` : file.path) : basename(file.path), blob: file.blob, type: file.type, lastModified: file.lastModified }));
-        const id = crypto.randomUUID();
-        const outputName = `${id}.efs`;
-        const directory = output ? output.directory : await encryptedDirectory();
-        checkCancelled();
-        const result = await rpc('encrypt', { entries, password, directory, outputName, savedToDisk: Boolean(output), kind: folder ? 'folder' : 'file', name: folder ? folderName : entries[0].path }, p => progress(`Encrypting file ${index + 1} of ${batches.length}`, contentProgress(processedBytes, totalBytes, p)));
-        group.files.push({ id, name: outputName, sourceName: folder ? `${folderName} (${batch.length} files)` : batch[0].path, size: result.size, blob: output ? null : result });
-        if (!state.groups.includes(group)) state.groups.push(group);
-        const ids = new Set(batch.map(file => file.id));
-        closePreview(); state.plain = state.plain.filter(file => !ids.has(file.id));
-        for (const id of ids) { state.plainSelection.delete(id); storageRetryFiles.delete(id); }
-        render();
-      } catch (error) {
-        if (error.code === 'AbortError' || error.name === 'AbortError') throw error;
-        if (!saveToFolder) {
-          for (const file of batch) {
-            if (error.code === 'OUTPUT_STORAGE' || error.code === 'OUTPUT') storageRetryFiles.add(file.id);
-            else storageRetryFiles.delete(file.id);
-          }
+    const sourceName = folder ? `${folderName} (${selected.length} files)` : selected[0].path;
+    try {
+      const entries = vaultEntries(selected);
+      const id = crypto.randomUUID();
+      const outputName = output && folder ? vaultName : `${id}.efs`;
+      const directory = output ? output.directory : await encryptedDirectory();
+      checkCancelled();
+      const result = await rpc('encrypt', { entries, password, directory, outputName, savedToDisk: Boolean(output), kind: folder ? 'folder' : 'file', name: folder ? folderName : entries[0].path },
+        p => progress('Encrypting vault', contentProgress(0, totalBytes, p)));
+      const savedTo = output && `${parent.name}/${output.name}`;
+      const file = { id, name: folder ? vaultName : outputName, sourceName, size: result.size, blob: output ? null : result };
+      state.groups.push({ id: crypto.randomUUID(), number: ++encryptionNumber, files: [file], savedTo });
+      const ids = new Set(selected.map(file => file.id));
+      closePreview(); state.plain = state.plain.filter(file => !ids.has(file.id));
+      for (const id of ids) { state.plainSelection.delete(id); storageRetryFiles.delete(id); }
+      produced = true;
+      message(savedTo ? `Saved the encrypted vault in ${savedTo}.` : 'Encrypted vault is ready to save.');
+    } catch (error) {
+      if (error.code === 'AbortError' || error.name === 'AbortError') throw error;
+      if (!saveToFolder) {
+        for (const file of selected) {
+          if (error.code === 'OUTPUT_STORAGE' || error.code === 'OUTPUT') storageRetryFiles.add(file.id);
+          else storageRetryFiles.delete(file.id);
         }
-        errors.push(`${folder ? folderName : batch[0].path}: ${error.message}`);
       }
-      finally { processedBytes += batch.reduce((sum, file) => sum + file.blob.size, 0); }
+      const detail = `${sourceName}: ${error.message}`;
+      recordFailures('Encryption', [detail]);
+      message(`Encryption failed. ${detail}`, true);
     }
-    recordFailures('Encryption', errors);
-    const summary = output && group.files.length
-      ? `Saved ${group.files.length} encrypted ${group.files.length === 1 ? 'file' : 'files'} in ${group.savedTo}.`
-      : group.files.length
-      ? `${group.files.length} encrypted ${group.files.length === 1 ? 'file is' : 'files are'} ready to save.`
-      : 'Encryption failed.';
-    message(`${summary}${errors.length ? ` ${errors.length} failed: ${errors.slice(0, 3).join(' ')}` : ''}`, errors.length > 0);
-    produced = group.files.length > 0;
   });
   if (produced) revealResults('export-section');
 }
@@ -685,72 +728,135 @@ function revealResults(id) {
   });
 }
 let encryptionNumber = 0;
-async function unlockFiles(event) {
+async function decryptVaults(event) {
   event.preventDefault();
-  const password = $('unlock-password').value; if (!password) return; $('unlock-password').value = '';
-  await operation('Unlocking filenames', async () => {
-    const locked = state.encrypted.filter(file => !file.manifest); let matches = 0; let noMatch = 0; const errors = [];
-    for (let index = 0; index < locked.length; index++) {
-      checkCancelled(); progress(`Checking password: ${index + 1} of ${locked.length}`, batchProgress(index, locked.length, { phase: 'Checking password' })); const file = locked[index]; file.error = null; file.matchNote = null;
+  const password = $('unlock-password').value;
+  if (state.busy || !password || !state.encrypted.length) return;
+  $('unlock-password').value = '';
+  let firstResult;
+  await operation('Decrypting vaults', async () => {
+    const vaults = [...state.encrypted];
+    const errors = [];
+    let noMatch = 0;
+    let decrypted = 0;
+    let streaming = 0;
+    for (const [vaultIndex, file] of vaults.entries()) {
+      checkCancelled();
+      file.error = null; file.matchNote = null;
+      const label = `Vault ${vaultIndex + 1} of ${vaults.length}`;
       try {
-        file.manifest = await rpc('unlock', { id: file.id, file: file.file, password }, p => progress(`Checking password: ${index + 1} of ${locked.length}`, batchProgress(index, locked.length, p)));
-        const entryCount = state.encrypted.reduce((sum, item) => sum + (item.manifest?.entries.length || 0), 0);
-        if (entryCount > MAX_ENTRIES) {
-          file.manifest = null; worker.postMessage({ action: 'release', payload: { id: file.id } });
-          throw new Error('The workspace supports up to 10,000 unlocked entries. Remove some containers and retry.');
+        const manifest = await rpc('unlock', { id: file.id, file: file.file, password }, p => progress(label, p));
+        checkCancelled();
+        file.decrypted ??= new Set();
+        const remaining = manifest.entries.map((entry, index) => ({ entry, index })).filter(({ index }) => !file.decrypted.has(index));
+        if (state.plain.length + remaining.length > MAX_ENTRIES) throw new Error('The workspace supports up to 10,000 file entries. Remove some files and retry.');
+        for (const { entry, index } of remaining) {
+          checkCancelled();
+          try {
+            const streamType = entry.size >= videoPreviewThreshold ? videoType(entry) : undefined;
+            const blob = streamType ? undefined : await rpc('decrypt', { id: file.id, index },
+              p => progress(`${label} · ${basename(entry.path)}`, contentProgress(0, entry.size, p)));
+            checkCancelled();
+            const result = { id: crypto.randomUUID(), path: entry.path, blob, size: entry.size, streamType, type: entry.type, lastModified: entry.lastModified,
+              origin: 'decrypted', location: 'results', group: manifest.kind === 'folder' ? file.id : null, rootName: manifest.name, sourceId: file.id, sourceIndex: index };
+            if (!firstResult) {
+              firstResult = result;
+              state.resultsQuery = ''; $('results-search').value = '';
+              state.resultsSelection.clear();
+            }
+            state.plain.push(result);
+            file.decrypted.add(index);
+            if (streamType) streaming++;
+            else decrypted++;
+          } catch (error) {
+            if (error.code === 'AbortError' || error.name === 'AbortError') throw error;
+            file.error = error.message;
+            errors.push(`${entry.path}: ${error.message}`);
+          }
         }
-        matches++; render();
+        if (file.decrypted.size === manifest.entries.length) state.encrypted = state.encrypted.filter(item => item !== file);
       } catch (error) {
         if (error.code === 'AbortError' || error.name === 'AbortError') throw error;
-        if (error.code === 'NO_MATCH') { noMatch++; file.matchNote = 'No password match'; } else { file.error = error.message; errors.push(`${file.name}: ${error.message}`); }
-      }
-    }
-    recordFailures('Unlock filenames', errors);
-    message(`${matches} ${matches === 1 ? 'container unlocked' : 'containers unlocked'}. Select the files you want to decrypt.${noMatch ? ` ${noMatch} remained locked (password did not match, or metadata is damaged).` : ''}${errors.length ? ` ${errors.length} could not be read: ${errors[0]}` : ''}`, errors.length > 0);
-  });
-}
-async function decryptSelected() {
-  if (state.busy) return;
-  const onDemand = selectedOnDemandVideo();
-  if (onDemand) return previewUnlockedVideo(onDemand.file, onDemand.item, onDemand.type);
-  const selected = state.encrypted.flatMap(file => file.manifest ? file.manifest.entries.flatMap((entry, index) => state.encryptedSelection.has(fileKey(file, index)) ? [{ file, entry, index }] : []) : []);
-  if (!selected.length) return;
-  let produced = false;
-  await operation('Decrypting selected files', async () => {
-    let completed = 0; let firstResult; const errors = [];
-    const totalBytes = selected.reduce((sum, item) => sum + item.entry.size, 0); let processedBytes = 0;
-    for (const { file, entry, index } of selected) {
-      checkCancelled(); progress(`Decrypting file ${completed + errors.length + 1} of ${selected.length}`, contentProgress(processedBytes, totalBytes, { phase: 'Starting' })); file.error = null;
-      try {
-        const existing = state.plain.find(item => item.sourceId === file.id && item.sourceIndex === index);
-        if (existing) { state.encryptedSelection.delete(fileKey(file, index)); continue; }
-        if (state.plain.length >= MAX_ENTRIES) throw new Error('The workspace supports up to 10,000 plaintext entries. Remove some files and retry.');
-
-        const blob = await rpc('decrypt', { id: file.id, index }, p => progress(`Decrypting file ${completed + errors.length + 1} of ${selected.length}: ${basename(entry.path)}`, contentProgress(processedBytes, totalBytes, p)));
-        const result = { id: crypto.randomUUID(), path: entry.path, blob, type: entry.type, lastModified: entry.lastModified, origin: 'decrypted', location: 'results',
-          group: file.manifest.kind === 'folder' ? file.id : null, rootName: file.manifest.name, sourceId: file.id, sourceIndex: index };
-        if (!produced) { state.resultsQuery = ''; $('results-search').value = ''; }
-        state.plain.push(result);
-        if (!firstResult && filterResults([result], state.resultsQuery).length) { firstResult = result; state.resultsSelection.clear(); state.resultsSelection.add(result.id); }
-        file.decrypted ??= new Set(); file.decrypted.add(index);
-        state.encryptedSelection.delete(fileKey(file, index));
-        if (file.decrypted.size === file.manifest.entries.length) {
-          state.encrypted = state.encrypted.filter(item => item !== file);
-          worker.postMessage({ action: 'release', payload: { id: file.id } });
-        }
-        completed++; produced = true; render();
-        if (firstResult === result) previewFile(result);
-      } catch (error) {
-        if (error.code === 'AbortError' || error.name === 'AbortError') throw error;
-        file.error = error.message; errors.push(`${entry.path}: ${error.message}`);
+        if (error.code === 'NO_MATCH') { noMatch++; file.matchNote = 'No password match'; }
+        else { file.error = error.message; errors.push(`${file.name}: ${error.message}`); }
       } finally {
-        processedBytes += entry.size;
+        releaseVaultIfUnused(file.id);
+        recordFailures('Decryption', errors.splice(0));
+        render();
       }
     }
-    recordFailures('Decryption', errors);
-    message(`${completed} ${completed === 1 ? 'file decrypted' : 'files decrypted'}.${errors.length ? ` ${errors.length} failed: ${errors.slice(0, 3).join(' ')}` : ''}`, errors.length > 0);
+    const summary = [
+      decrypted ? `${decrypted} ${decrypted === 1 ? 'file decrypted' : 'files decrypted'}.` : '',
+      streaming ? `${streaming} ${streaming === 1 ? 'video ready' : 'videos ready'} to view on demand.` : '',
+      noMatch ? `${noMatch} ${noMatch === 1 ? 'vault remained' : 'vaults remained'} locked. The password did not match, or their file list is damaged.` : '',
+      vaults.some(file => file.error) ? 'Some files could not be decrypted. See Failed files for details.' : ''
+    ];
+    message(summary.filter(Boolean).join(' '), vaults.some(file => file.error));
   });
-  if (produced) revealResults('results-pane');
+  if (firstResult && state.plain.includes(firstResult)) {
+    previewFile(firstResult);
+    revealResults('results-pane');
+  }
+}
+function resultBlob(file) {
+  return file.blob ?? rpc('decrypt', { id: file.sourceId, index: file.sourceIndex },
+    p => progress(`Decrypting ${basename(file.path)}`, contentProgress(0, file.size, p)));
+}
+async function downloadResultsZip(files) {
+  const controller = new AbortController();
+  zipDownloadController = controller;
+  const { signal } = controller;
+  const sink = createBlobSink('application/zip');
+  try {
+    await import('./vendor/zipjs/zip-native.min.js');
+    signal.throwIfAborted();
+    const { BlobReader, ZipWriter } = globalThis.zip;
+    const writer = new ZipWriter(new WritableStream({
+      write(chunk) {
+        signal.throwIfAborted();
+        return sink.write(chunk);
+      }
+    }), { level: 0, useWebWorkers: false });
+    const names = uniqueOutputPaths(files, name => name.normalize('NFC').toLowerCase());
+    const total = files.reduce((bytes, file) => bytes + (file.blob?.size ?? file.size), 0);
+    let done = 0;
+    for (const [index, file] of files.entries()) {
+      signal.throwIfAborted();
+      const blob = await resultBlob(file);
+      signal.throwIfAborted();
+      const phase = `Adding file ${index + 1} of ${files.length}`;
+      progress('Creating ZIP', { phase, done, total, unit: 'bytes' });
+      await writer.add(names[index], new BlobReader(blob), {
+        signal,
+        lastModDate: file.lastModified ? new Date(file.lastModified) : undefined,
+        onprogress: loaded => progress('Creating ZIP', { phase, done: done + loaded, total, unit: 'bytes' })
+      });
+      done += blob.size;
+    }
+    progress('Creating ZIP', { phase: 'Finishing archive', total: 0 });
+    await writer.close();
+    const blob = await sink.close();
+    signal.throwIfAborted();
+    await downloads.write({ blob, name: 'decrypted_files.zip' });
+  } finally {
+    await sink.abort();
+    if (zipDownloadController === controller) zipDownloadController = undefined;
+  }
+}
+function downloadResults(files) {
+  const multiple = files.length > 1;
+  return operation(multiple ? 'Creating ZIP' : 'Downloading file', async () => {
+    if (multiple) {
+      await downloadResultsZip(files);
+    } else {
+      const [file] = files;
+      checkCancelled();
+      const blob = await resultBlob(file);
+      checkCancelled();
+      await downloads.write({ blob, name: basename(file.path) });
+    }
+    message(`Download requested for ${multiple ? 'the ZIP archive' : '1 file'}. Check your browser downloads.`);
+  });
 }
 let previewGeneration = 0; let disposePreview; let previewFileId;
 function closePreview() {
@@ -759,23 +865,21 @@ function closePreview() {
   $('inline-preview-title').textContent = 'Preview'; $('inline-preview-caption').textContent = ''; $('close-inline-preview').hidden = true;
   if (state.previewURL) URL.revokeObjectURL(state.previewURL); state.previewURL = null;
 }
-async function previewUnlockedVideo(file, item, type) {
-  if (state.busy) return;
-  closePreview();
+async function previewStreamedVideo(file) {
+  closePreview(); previewFileId = file.id;
   const controller = new AbortController();
   const { signal } = controller;
-  const dialog = $('preview-dialog');
-  const content = $('preview-content');
-  const caption = $('preview-caption');
+  const content = $('inline-preview-content');
+  const caption = $('inline-preview-caption');
   const video = element('video');
   disposePreview = () => {
     controller.abort();
     video.removeAttribute('src');
     video.load();
   };
-  $('preview-title').textContent = basename(item.path);
+  $('inline-preview-title').textContent = basename(file.path);
+  $('close-inline-preview').hidden = false;
   caption.textContent = 'Starting on-demand preview…';
-  dialog.showModal();
   function showError(message) {
     if (signal.aborted) return;
     caption.textContent = '';
@@ -784,7 +888,7 @@ async function previewUnlockedVideo(file, item, type) {
     disposePreview = undefined;
   }
   try {
-    const url = await openVideoPreview(worker, { id: file.id, index: item.index, type }, signal,
+    const url = await openVideoPreview(worker, { id: file.sourceId, index: file.sourceIndex, type: file.streamType }, signal,
       error => showError(`On-demand preview failed. ${error}`));
     if (signal.aborted) return;
     video.controls = true;
@@ -793,16 +897,18 @@ async function previewUnlockedVideo(file, item, type) {
       ? `On-demand playback failed. ${video.error.message}`
       : 'The browser could not play this video.');
     const updateMetadata = () => {
-      if (!signal.aborted) caption.textContent = ['On-demand preview', formatSize(item.size), formatVideoDuration(video.duration)].filter(Boolean).join(' · ');
+      if (signal.aborted) return;
+      const duration = formatVideoDuration(video.duration);
+      if (duration) showResultDuration(file, duration);
+      caption.textContent = ['On-demand preview', formatSize(file.size), duration].filter(Boolean).join(' · ');
     };
     video.onloadedmetadata = video.ondurationchange = updateMetadata;
     content.replaceChildren(video);
     video.src = url;
-  } catch (error) {
-    showError(error.message);
-  }
+  } catch (error) { showError(error.message); }
 }
 async function previewFile(file) {
+  if (file.streamType) return previewStreamedVideo(file);
   closePreview(); previewFileId = file.id; const generation = previewGeneration;
   const active = () => generation === previewGeneration;
   const inline = file.location === 'results';
@@ -856,14 +962,18 @@ async function previewFile(file) {
   } catch (error) { failPreview(`This file could not be previewed${error.message ? `: ${error.message}` : '.'}`); }
 }
 function clearWorkspace() {
+  stopResultThumbnails?.();
+  stopResultThumbnails = undefined;
+  setResultView('list');
+  setResultSearchOpen(false, false);
   durationProbe?.controller.abort();
   storageRetryFiles.clear();
   encryptedSessionGeneration++;
   const oldSession = encryptedSessionPromise; encryptedSessionPromise = null;
   void oldSession?.then(session => session?.clear()).catch(() => {});
-  clearTooltip.hide(); closePreview(); providerController?.abort(); providerController = null; drive.clear(); dropbox.clear(); onedrive.clear(); worker?.terminate();
+  clearTooltip.hide(); closePreview(); zipDownloadController?.abort(); providerController?.abort(); providerController = null; drive.clear(); dropbox.clear(); onedrive.clear(); worker?.terminate();
   for (const { reject } of pending.values()) reject(new DOMException('Workspace cleared.', 'AbortError'));
-  pending.clear(); state.plain = []; state.encrypted = []; state.groups = []; state.plainSelection.clear(); state.resultsSelection.clear(); state.encryptedSelection.clear(); state.anchors = {}; state.activeTab = 'encrypt'; state.resultsQuery = ''; $('results-search').value = ''; state.encryptedQuery = ''; $('encrypted-search').value = ''; state.descending = false; state.failures = []; receipts.clear();
+  pending.clear(); state.plain = []; state.encrypted = []; state.groups = []; state.plainSelection.clear(); state.resultsSelection.clear(); state.anchors = {}; state.activeTab = 'encrypt'; state.resultsQuery = ''; $('results-search').value = ''; state.failures = []; receipts.clear();
   state.busy = false; state.cancelled = true; $('operation').hidden = true; clearNotification();
   for (const id of ['encrypt-password', 'confirm-password', 'unlock-password']) { $(id).value = ''; $(id).setCustomValidity(''); }
 }
@@ -886,6 +996,7 @@ const supported = window.isSecureContext && window.crypto?.subtle && window.cryp
 if (!supported) { $('unsupported').hidden = false; $('workspace').hidden = true; }
 else {
   try { startWorker(); } catch { $('unsupported').hidden = false; $('workspace').hidden = true; }
+  initResultToolbar();
   render();
   void encryptedDirectory().catch(() => {});
   $('confirm-password').oninput = () => $('confirm-password').setCustomValidity('');
@@ -905,17 +1016,16 @@ else {
     renderPlain('results'); updateControls();
   };
   $('clear-results-search').onclick = () => { $('results-search').value = ''; $('results-search').dispatchEvent(new Event('input')); $('results-search').focus(); };
-  $('encrypted-search').oninput = event => { state.encryptedQuery = event.target.value; state.encryptedSelection.clear(); renderEncrypted(); updateControls(); };
-  $('clear-encrypted-search').onclick = () => { $('encrypted-search').value = ''; $('encrypted-search').dispatchEvent(new Event('input')); $('encrypted-search').focus(); };
-  $('sort-encrypted').onclick = () => { state.descending = !state.descending; renderEncrypted(); updateControls(); };
+  $('results-search').onkeydown = event => {
+    if (event.key !== 'Escape') return;
+    event.preventDefault();
+    setResultSearchOpen(false);
+  };
   $('clear-failures').onclick = () => { state.failures = []; renderFailures(); };
   $('download-selected').onclick = () => {
     const selected = filesFor('results').filter(file => state.resultsSelection.has(file.id));
     if (!selected.length || state.busy) return;
-    operation('Downloading selected files', async () => {
-      for (const file of selected) { checkCancelled(); await downloads.write({ blob: file.blob, name: basename(file.path) }); }
-      message(`Download requested for ${selected.length} files. Check your browser downloads.`);
-    });
+    void downloadResults(selected);
   };
   $('results-select-all').onchange = event => selectAll('results', event.target.checked);
   for (const name of ['encrypt', 'decrypt']) {
@@ -931,21 +1041,37 @@ else {
   $('import-onedrive').onclick = () => importProvider(onedrive, 'OneDrive', 'OneDrive');
   $('disconnect-drive').onclick = () => { drive.clear(); updateControls(); message('Google Drive disconnected from this tab.'); };
   $('plain-select-all').onchange = event => selectAll('plain', event.target.checked);
-  $('encrypted-select-all').onchange = event => selectAll('encrypted', event.target.checked);
-  $('encrypt-form').onsubmit = encryptSelected; $('unlock-form').onsubmit = unlockFiles; $('decrypt-button').onclick = decryptSelected;
-  $('as-folder').onchange = event => { $('folder-name-label').hidden = !event.target.checked; };
-  $('change-password').onclick = () => {
-    const selected = filesFor('results').filter(file => state.resultsSelection.has(file.id));
-    if (!selected.length || state.busy) return;
-    const moving = selected;
+  $('encrypt-form').onsubmit = encryptSelected; $('unlock-form').onsubmit = decryptVaults;
+  $('change-password').onclick = async () => {
+    const moving = filesFor('results').filter(file => state.resultsSelection.has(file.id));
+    if (!moving.length || state.busy) return;
     if (durationProbe && moving.includes(durationProbe.file)) durationProbe.controller.abort();
-    closePreview(); state.plainSelection.clear();
-    for (const file of moving) { file.location = 'encrypt'; state.plainSelection.add(file.id); state.resultsSelection.delete(file.id); }
-    setActiveTab('encrypt'); render();
-    message('Choose a new password for these decrypted files. Save the new outputs, then delete old encrypted copies yourself.');
-    $('encrypt-password').focus();
+    const move = blobs => {
+      closePreview(); state.plainSelection.clear();
+      for (const file of moving) {
+        if (blobs?.has(file)) {
+          file.blob = blobs.get(file);
+          file.streamType = undefined;
+          releaseVaultIfUnused(file.sourceId);
+        }
+        file.location = 'encrypt'; state.plainSelection.add(file.id); state.resultsSelection.delete(file.id);
+      }
+      setActiveTab('encrypt'); render();
+      message('Choose a new password for these decrypted files. Save the new outputs, then delete old encrypted copies yourself.');
+    };
+    if (moving.some(file => file.streamType)) {
+      await operation('Preparing files to re-encrypt', async () => {
+        const blobs = new Map();
+        for (const file of moving) {
+          if (file.streamType) blobs.set(file, await resultBlob(file));
+          checkCancelled();
+        }
+        move(blobs);
+      });
+    } else move();
+    if (state.activeTab === 'encrypt') $('encrypt-password').focus();
   };
-  $('cancel-button').onclick = () => { state.cancelled = true; providerController?.abort(); if (state.request) worker.postMessage({ action: 'cancel', payload: { request: state.request } }); };
+  $('cancel-button').onclick = () => { state.cancelled = true; zipDownloadController?.abort(); providerController?.abort(); if (state.request) worker.postMessage({ action: 'cancel', payload: { request: state.request } }); };
   $('clear-button').onclick = () => {
     if (!confirm('Clear all files, unlocked names, and encrypted outputs from this tab? Download anything you want to keep first.')) return;
     clearWorkspace(); startWorker(); render(); message('Workspace cleared. Your source files and saved downloads are untouched.');

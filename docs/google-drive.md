@@ -107,3 +107,7 @@ If the button reports an unavailable installation, check the three public config
 values. For an invalid developer key, recheck API enablement, the API-key restrictions,
 the `docs.google.com` referrer entry, and the project number. For `origin_mismatch`,
 make sure the exact hostname and port are in the OAuth client's authorized origins.
+
+The app page uses the `strict-origin` referrer policy so Picker can check the
+site's origin without receiving the page path or query string. Drive downloads
+made by the app still use `no-referrer`.

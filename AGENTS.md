@@ -43,7 +43,7 @@
   two minutes. Clear retry references and timers with the tab workspace.
 - Decrypted batch actions require an explicit selection and show its count.
 - Keep failure details available in an expandable summary after toasts disappear.
-- Unlocked-file search includes folder paths and preserves original crypto indices.
+- Decrypted-file search includes folder paths and preserves original crypto indices.
 - Show unconfigured cloud providers on localhost/loopback for development; hide
   them on production hosts. Configured providers are always available.
 - Keep privacy/status promotional chrome out of the workspace header and footer;

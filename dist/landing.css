@@ -36,7 +36,7 @@
 
 .landing-copy strong { color: #e4edff; font-weight: 650; }
 
-.landing-actions, .landing-features {
+.landing-actions {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -52,25 +52,6 @@
 }
 
 .landing-guide { color: #d5e2ff; text-underline-offset: 4px; }
-
-.landing-features {
-  list-style: none;
-  margin: 22px 0 0;
-  padding: 0;
-  color: #b9c6dc;
-  font-size: 13px;
-}
-
-.landing-features li::before {
-  content: "";
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  margin-inline-end: 8px;
-  border-radius: 50%;
-  vertical-align: 2px;
-  background: #9bbaff;
-}
 
 .landing-visual {
   position: relative;
@@ -151,7 +132,6 @@
   .landing-copy { padding: 24px; }
   .landing h1 { font-size: clamp(38px, 9vw, 55px); }
   .landing-copy p { margin-block: 15px; }
-  .landing-features { margin-top: 16px; row-gap: 7px; }
   .landing-visual { min-height: 106px; overflow: hidden; border-top: 1px solid #353c4b; }
   .landing-orbit-outer { width: 224px; }
   .landing-orbit-inner { width: 146px; }

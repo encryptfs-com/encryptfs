@@ -25,17 +25,10 @@ rows, aligned name/status/size columns, expandable folders, and filesystem selec
 1. **Encrypt:** ordinary imported files appear in the source list. Successful
    encryption removes plaintext inputs and reveals a rename/export section beneath
    the list. Outputs leave the workspace when their download/export is requested.
-2. **Decrypt:** imported `.efs` containers appear in the upper source list. Password
-   entry reveals matching names there, without automatically decrypting payloads.
-   The user selects desirable files and moves them by decryption into the lower results list.
-   Successfully decrypted entries disappear from the upper list; folders retain only
-   their remaining entries. Completed containers leave the encrypted workspace and
-   release their retained source/key handle. Failed or cancelled entries stay above.
-   Removing or re-encrypting a result does not resurrect its previous source entry.
-   The first newly decrypted result previews automatically. Selecting a result,
-   including its checkbox, or using its eye button opens an inline preview alongside it
-   (below it on mobile). Results can be downloaded or moved to Encrypt to change
-   their password. They remain separate from ordinary imported plaintext.
+2. **Decrypt:** imported vaults appear in the upper list. Enter one password to
+   decrypt all matching vaults. Their files appear in the results list. Large videos
+   can play on demand. Failed entries stay available for retry. The first new result
+   previews automatically. Select results to download them or change their password.
 
 Switching application tabs preserves the workspace until the browser tab closes.
 Imports route by a bounded header inspection, rather than trusting the extension.
@@ -55,7 +48,7 @@ are never deleted by workspace removal.
 - “Encrypt as single folder” produces one `.efs` container containing the group's
   directory structure and contents.
 - Original file names are encrypted inside the container. Generated external names
-  are UUID-based and end in `.efs`.
+  end in `.efs`. A multi-file vault defaults to `encrypted_vault.efs`.
 - Users may rename external output names in the export panel. Renaming an external
   container does not change its encrypted original name.
 - Completion opens the rename/export panel for that group.
@@ -66,25 +59,16 @@ are never deleted by workspace removal.
 - Encryption displays best-effort progress, with honest indeterminate states where
   a browser operation cannot report incremental work.
 
-## Unlocking and selective decryption
+## Decryption
 
-- When encrypted imports exist, the encrypted panel exposes a password input.
-- One submitted password is checked against all imported encrypted entries.
-- Matching entries reveal their original names before content decryption and move
-  to the top in a clearly marked **ready to decrypt** state.
-- Password matching must authenticate the encrypted metadata before displaying it.
-- Nonmatching entries remain locked; a mixed-password collection is expected.
-- Users select which ready entries to decrypt. Support single selection, range
-  selection, select all, and accessible touch/keyboard equivalents.
-- Explicit selected-file decryption takes precedence over the earlier suggestion
-  to automatically decrypt every matching file.
-- Decrypted results appear in the lower results pane of Decrypt with their provenance marked.
-- A decrypted folder container appears as an expandable directory.
-- Unlocking a folder reveals its encrypted manifest, allowing users to select,
-  decrypt, and preview individual contained files without decrypting every payload.
-- Decryption displays best-effort progress and clear per-entry failures.
-- One failed file does not stop the rest of a batch. Users can cancel operations
-  and retry failures; successful outputs remain available.
+- One submitted password is checked against all pending vaults. A vault must
+  authenticate its encrypted metadata before any result appears.
+- Nonmatching vaults stay locked. A matching vault opens all its remaining entries.
+  The result list preserves folder paths and original crypto indices.
+- Large supported videos use the inline viewer with authenticated byte-range reads.
+  The app retains the vault handle until its last on-demand result is released.
+- One failed entry does not stop the rest of a vault. Cancellation and retry preserve
+  completed results. The failed or cancelled entries remain available for retry.
 
 ## Change password
 
@@ -187,10 +171,10 @@ recursive folder import, native-document export, and Drive upload remain future 
 ## Acceptance coverage
 
 Automated tests should cover format round trips and invalid/tampered inputs;
-mixed-password unlocking; name visibility before selected decryption; folder trees;
+mixed-password decryption; name privacy for locked vaults; folder trees;
 origin badges; UUID output naming and export renaming; header-based import routing;
 preview behavior; and unsupported-browser handling.
-Also cover selective folder-entry decryption, encrypted metadata visibility,
+Also cover automatic folder decryption, encrypted metadata visibility,
 change-password round trips, source cleanup after successful encryption, and
 partial batch failures with cancellation and retry.
 
@@ -227,13 +211,11 @@ see `onedrive.md` for registration, SDK setup, and verification limits.
   explicitly labeled retry copy for two minutes. Retry links can be dismissed and are cleared with all expiry timers on tab cleanup.
   Temporary ciphertext can remain on disk until workspace cleanup.
   Saving is never presented as confirmed by the app.
-- Download selected and Re-encrypt selected act only on an explicit selection.
+- Download selected, Download ZIP, and Create vault require an explicit selection. Download ZIP combines multiple selected files into one archive and preserves their folder paths.
 - Recent failed batches (up to five) remain in a dismissible, expandable summary.
-- Unlock filenames is a separate action from Decrypt selected. The interface shows
-  unlocked file and locked container counts, and password checks show batch progress.
-- Search unlocked names and full folder paths; sort ascending/descending by name.
-  Select-all and folder selection respect the current filter and canonical indices.
-  Locked names cannot be searched. Decrypting new files resets the results search.
+- One password submission checks and decrypts matching vaults. Wrong passwords
+  leave vaults locked. Search results by filename and folder path. Decrypting new
+  files resets the results search.
 - Decrypt tab counts include encrypted containers and decrypted files; count
   tooltips describe the breakdown. Mobile row actions have 44px targets, larger
   supporting text, and a sticky selection action bar.

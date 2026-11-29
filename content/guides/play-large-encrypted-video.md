@@ -9,16 +9,16 @@ Use on-demand preview to play a video from an .efs vault. The vault is an encryp
 3. Choose the .efs vault.
 4. Open the **Decrypt** tab if it is closed.
 5. Enter the vault password.
-6. Select **Unlock filenames**.
-7. Select **Play** beside the video name.
+6. Select **Decrypt**.
+7. Select the video in **Decrypted vaults**.
 
-For one large video, select its checkbox. Then select **Preview on demand**.
+Large supported videos use on-demand preview.
 
 ## Play the video
 
 1. Select the play control in the preview.
 2. To move to a different point in the video, use the playback bar.
-3. To stop the preview, select **Close preview**.
+3. To stop the preview, select **Clear preview**.
 
 ![The player requests part of the video. Encryptfs decrypts that part from the vault and sends the bytes to the player.](/guides/diagrams/video-preview.svg)
 
