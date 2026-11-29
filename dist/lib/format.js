@@ -106,7 +106,20 @@ async function readPlainChunk(entry, offset, signal) {
 }
 
 async function* plainChunks(entry, signal) {
-  const size = entry.blob.size;
+  const size = entry.blob?.size ?? entry.size;
+  if (entry.readChunk) {
+    const count = Math.max(1, Math.ceil(size / CHUNK_SIZE));
+    for (let index = 0; index < count; index++) {
+      abort(signal);
+      const chunk = await entry.readChunk(index, signal);
+      if (chunk.length !== Math.min(CHUNK_SIZE, size - index * CHUNK_SIZE)) {
+        chunk.fill(0);
+        fail('The source file returned an unexpected chunk size.');
+      }
+      yield chunk;
+    }
+    return;
+  }
   let offset = 0;
   if (size && typeof entry.blob.stream === 'function') {
     let reader, chunk, pending;
@@ -157,7 +170,7 @@ export async function encrypt(entries, password, { kind = 'file', name = entries
   try {
   abort(signal);
   const manifest = validateManifest({ kind, name, entries: entries.map(entry => ({
-    path: entry.path, size: entry.blob.size, type: entry.type || '', lastModified: entry.lastModified || 0
+    path: entry.path, size: entry.blob?.size ?? entry.size, type: entry.type || '', lastModified: entry.lastModified || 0
   })) });
   const plaintext = bytes(JSON.stringify(manifest));
   if (plaintext.length > MAX_MANIFEST) fail('Folder manifest is too large.', 'LIMIT');

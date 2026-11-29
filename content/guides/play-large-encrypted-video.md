@@ -12,13 +12,13 @@ Use on-demand preview to play a video from an .efs vault. The vault is an encryp
 6. Select **Decrypt**.
 7. Select the video in **Decrypted vaults**.
 
-Large supported videos use on-demand preview.
+When you select **Decrypt**, Encryptfs reads the file list. It decrypts the video as the player requests it.
 
 ## Play the video
 
 1. Select the play control in the preview.
 2. To move to a different point in the video, use the playback bar.
-3. To stop the preview, select **Clear preview**.
+3. To stop playback and release the preview, select **Clear preview**. Selecting another file also releases the video preview.
 
 ![The player requests part of the video. Encryptfs decrypts that part from the vault and sends the bytes to the player.](/guides/diagrams/video-preview.svg)
 
@@ -34,6 +34,6 @@ On-demand preview is available for MOV, MP4, and WebM files. Your browser must a
 
 A codec is the method that encodes and decodes the video. Two files with the same extension can use different codecs.
 
-If playback fails, check the message in the preview dialog. If the browser cannot decode the video, try a browser that supports its codec.
+If playback fails, check the message in the preview. If the browser cannot decode the video, try a browser that supports its codec.
 
 To make a vault from your own videos, see [how to encrypt photos and videos before upload](/guides/encrypt-photos-videos-google-drive-icloud/).

@@ -34,21 +34,23 @@ function drawMediaFrame(url, kind, canvas, signal) {
   });
 }
 
-async function drawThumbnail(file, canvas, signal, openStream) {
+async function drawThumbnail(file, canvas, signal, { openStream, loadBlob }) {
   if (file.streamType) {
     const url = await openStream(file, signal);
     return drawMediaFrame(url, 'video', canvas, signal);
   }
-  const { kind, type } = await detectPreview(file.blob);
+  const blob = await loadBlob(file, signal);
+  if (!blob || signal.aborted) return false;
+  const { kind, type } = await detectPreview(blob);
   if (signal.aborted) return false;
-  if (kind === 'pdf') return drawPdfThumbnail(file.blob, canvas, signal);
+  if (kind === 'pdf') return drawPdfThumbnail(blob, canvas, signal);
   if (kind !== 'image' && kind !== 'video') return false;
-  const url = URL.createObjectURL(file.blob.slice(0, file.blob.size, type));
+  const url = URL.createObjectURL(blob.slice(0, blob.size, type));
   try { return await drawMediaFrame(url, kind, canvas, signal); }
   finally { URL.revokeObjectURL(url); }
 }
 
-export function observeThumbnails(list, files, openStream) {
+export function observeThumbnails(list, files, sources) {
   if (!globalThis.IntersectionObserver) return () => {};
   const byId = new Map(files.map(file => [file.id, file]));
   const pending = new Set();
@@ -66,7 +68,7 @@ export function observeThumbnails(list, files, openStream) {
       current = controller;
       const timer = setTimeout(() => controller.abort(), 8000);
       try {
-        if (await drawThumbnail(byId.get(row.dataset.key), canvas, controller.signal, openStream) &&
+        if (await drawThumbnail(byId.get(row.dataset.key), canvas, controller.signal, sources) &&
             !controller.signal.aborted && row.isConnected) {
           canvas.setAttribute('aria-hidden', 'true');
           row.querySelector('.file-thumbnail').append(canvas);

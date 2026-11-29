@@ -62,13 +62,14 @@ also start this server:
    The output leaves the workspace when the browser requests the download.
 4. Add the encrypted vaults. Enter a password and select **Decrypt**.
    All files from matching vaults appear in **Decrypted vaults**.
-   Large supported videos play on demand. Other vaults stay locked.
-   Failed files remain available to retry.
+   Other vaults stay locked. Encryptfs checks the file list when it opens a vault.
+   It decrypts and authenticates file contents as it reads them, so a file error can appear later.
 5. Select a decrypted result to view it in the lower viewer. The first new result previews automatically.
+   Switching files releases the previous preview. Large supported videos use byte-range reads.
    PDFs render locally to canvas with page controls. Encrypt inputs use a preview dialog.
    Search decrypted filenames and folder paths without leaving the expanded tree. Video
    support depends on browser codecs.
-6. Change a password by moving selected decrypted results to Encrypt and re-encrypting. Old copies
+6. Select decrypted files and choose **Create vault** to encrypt them with a new password. Old copies
    still use their old password; deleting those copies is your responsibility.
 
 Click selects one file; Shift selects a range; Ctrl/Cmd-click toggles selection.

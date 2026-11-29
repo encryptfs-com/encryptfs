@@ -8,18 +8,19 @@ export function formatVideoDuration(seconds) {
   const minutesAndSeconds = `${pad(minutes)}:${pad(total % 60)}`;
   return hours ? `${pad(hours)}:${minutesAndSeconds}` : minutesAndSeconds;
 }
-export function readVideoDuration(blob, type, signal) {
+export function readVideoDuration(source, type, signal) {
   if (signal.aborted) return Promise.resolve('');
   return new Promise(resolve => {
     const video = document.createElement('video');
-    const url = URL.createObjectURL(blob.slice(0, blob.size, type));
+    const fromBlob = typeof source !== 'string';
+    const url = fromBlob ? URL.createObjectURL(source.slice(0, source.size, type)) : source;
     function finish(duration = '') {
       clearTimeout(timer);
       signal.removeEventListener('abort', stop);
       video.onloadedmetadata = video.ondurationchange = video.onerror = null;
       video.removeAttribute('src');
       video.load();
-      URL.revokeObjectURL(url);
+      if (fromBlob) URL.revokeObjectURL(url);
       resolve(duration);
     }
     const stop = () => finish();
@@ -44,13 +45,13 @@ export const previewRenderers = [
   { kind: 'video', match: (data, text) => text.slice(4, 8) === 'ftyp', type: 'video/mp4' },
   { kind: 'video', match: data => starts(data, [26, 69, 223, 163]), type: 'video/webm' }
 ];
-export async function detectPreview(blob) {
+export async function detectPreview(blob, fileSize = blob.size) {
   const data = new Uint8Array(await blob.slice(0, 8192).arrayBuffer());
   const signature = Array.from(data.slice(0, 32), b => String.fromCharCode(b)).join('');
   const renderer = previewRenderers.find(item => item.match(data, signature));
   if (renderer) return renderer;
   try {
-    const text = new TextDecoder('utf-8', { fatal: true }).decode(data, { stream: blob.size > data.length });
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(data, { stream: fileSize > data.length });
     if (!/[\x00-\x08\x0b\x0e-\x1f]/u.test(text)) return { kind: 'text', type: 'text/plain' };
   } catch { /* Binary or an unsupported encoding. */ }
   return { kind: 'unsupported', type: 'application/octet-stream' };

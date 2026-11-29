@@ -26,9 +26,8 @@ rows, aligned name/status/size columns, expandable folders, and filesystem selec
    encryption removes plaintext inputs and reveals a rename/export section beneath
    the list. Outputs leave the workspace when their download/export is requested.
 2. **Decrypt:** imported vaults appear in the upper list. Enter one password to
-   decrypt all matching vaults. Their files appear in the results list. Large videos
-   can play on demand. Failed entries stay available for retry. The first new result
-   previews automatically. Select results to download them or change their password.
+   open all matching vaults. Their files appear in the results list. The first new
+   result previews automatically. Select results to download them or change their password.
 
 Switching application tabs preserves the workspace until the browser tab closes.
 Imports route by a bounded header inspection, rather than trusting the extension.
@@ -65,17 +64,18 @@ are never deleted by workspace removal.
   authenticate its encrypted metadata before any result appears.
 - Nonmatching vaults stay locked. A matching vault opens all its remaining entries.
   The result list preserves folder paths and original crypto indices.
-- Large supported videos use the inline viewer with authenticated byte-range reads.
-  The app retains the vault handle until its last on-demand result is released.
-- One failed entry does not stop the rest of a vault. Cancellation and retry preserve
-  completed results. The failed or cancelled entries remain available for retry.
+- Open vaults retain metadata and a worker handle. Authenticate and decrypt contents
+  when the viewer, a download, or re-encryption reads them. Large supported videos
+  use byte-range reads. The app keeps the handle while a workspace entry needs it.
+- Release preview data when the user switches files or closes the viewer. A file
+  read failure leaves the other entries available.
 
 ## Change password
 
-After decryption, users can move selected results (or all results if none are
-selected) to Encrypt through a change-password action, then re-encrypt with a new password. This produces new encrypted output using the normal
-rename/export flow. It does not revoke, overwrite, or delete previous encrypted
-copies; users are responsible for deleting those copies wherever they exist.
+After decryption, **Create vault** moves the selected results to Encrypt. The
+worker decrypts and re-encrypts their contents one chunk at a time. The output
+uses the normal rename and export controls. Previous encrypted copies keep their
+original password. Users can delete those copies separately.
 
 ## Previews
 
@@ -240,8 +240,8 @@ scripts on the guide page.
 Remove the 256 MiB file/workspace cap. Keep safe-integer, manifest, and entry-count
 validation. Stream crypto into backpressure-aware sinks. Stage only ciphertext in
 origin-private storage; hold a Web Lock for each tab and remove abandoned sessions.
-Keep decrypted results in the tab as browser-managed Blobs. The app does not
-write decrypted output to a folder. Blob output remains subject to browser limits.
+Keep decrypted preview data in the tab for the active file. Browser limits apply
+when the viewer or a download needs a complete Blob.
 
 Percentages count content bytes across the batch, not files or time. Label key
 derivation and output finalization separately. Export rows show a green success

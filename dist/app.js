@@ -30,6 +30,9 @@ const onedrive = new OneDriveImportSource(ONEDRIVE_CONFIG, { select: chooseOneDr
 let providerController;
 let zipDownloadController;
 const videoPreviewThreshold = 64 * 1024 * 1024;
+const backgroundPreviewLimit = 8 * 1024 * 1024;
+const textPreviewLimit = 1024 * 1024;
+const fileSize = file => file.blob?.size ?? file.size;
 const storageRetryFiles = new Set();
 let encryptedSessionPromise; let encryptedSessionGeneration = 0;
 async function encryptedDirectory() {
@@ -122,12 +125,21 @@ function renderReceipts() {
 function empty(target, symbol, title, description) {
   const box = element('div', 'empty-state'); box.append(element('span', 'empty-icon', symbol), element('strong', '', title), element('p', '', description)); target.append(box);
 }
-function rpc(action, payload, onProgress) {
-  const request = ++sequence; state.request = request;
+function rpc(action, payload, onProgress, signal) {
+  signal?.throwIfAborted();
+  const request = ++sequence;
+  const activeWorker = worker;
+  if (!signal) state.request = request;
+  const cancel = () => activeWorker.postMessage({ action: 'cancel', payload: { request } });
+  signal?.addEventListener('abort', cancel, { once: true });
   return new Promise((resolve, reject) => {
     pending.set(request, { resolve, reject, onProgress });
-    worker.postMessage({ request, action, payload });
-  }).finally(() => { if (state.request === request) state.request = null; });
+    activeWorker.postMessage({ request, action, payload });
+  }).finally(() => {
+    signal?.removeEventListener('abort', cancel);
+    pending.delete(request);
+    if (state.request === request) state.request = null;
+  });
 }
 function progress(label, data) {
   const percent = data.total > 0 && !data.indeterminate ? ` · ${(100 * data.done / data.total).toFixed(1)}%${data.unit === 'bytes' ? ' of bytes' : ''}` : '';
@@ -150,7 +162,7 @@ function removePlain(id) {
   storageRetryFiles.delete(id);
   const removed = state.plain.find(file => file.id === id);
   closePreview(); state.plain = state.plain.filter(file => file.id !== id); state.plainSelection.delete(id); state.resultsSelection.delete(id);
-  if (removed?.streamType) releaseVaultIfUnused(removed.sourceId);
+  releaseVaultIfUnused(removed?.sourceId);
   render();
 }
 function removeEncrypted(id) {
@@ -160,7 +172,7 @@ function removeEncrypted(id) {
   render();
 }
 function releaseVaultIfUnused(id) {
-  if (id && !state.plain.some(file => file.sourceId === id && file.streamType)) {
+  if (id && !state.plain.some(file => file.sourceId === id && !file.blob)) {
     worker.postMessage({ action: 'release', payload: { id } });
   }
 }
@@ -168,6 +180,7 @@ const selectionFor = area => area === 'plain' ? state.plainSelection : state.res
 const listFor = area => $(`${area === 'plain' ? 'plain' : area === 'results' ? 'results' : 'encrypted'}-list`);
 const filesFor = area => state.plain.filter(file => file.location === (area === 'results' ? 'results' : 'encrypt'));
 function setActiveTab(tab, focus = false) {
+  if (state.activeTab !== tab && state.activeTab === 'decrypt') closePreview();
   state.activeTab = tab;
   for (const name of ['encrypt', 'decrypt']) {
     $(`${name}-tab`).setAttribute('aria-selected', String(name === tab));
@@ -285,8 +298,10 @@ let stopResultThumbnails;
 function refreshResultThumbnails() {
   stopResultThumbnails?.();
   const list = $('results-list');
-  stopResultThumbnails = list.classList.contains('icon-layout') ? observeThumbnails(list, filesFor('results'),
-    (file, signal) => openVideoPreview(worker, { id: file.sourceId, index: file.sourceIndex, type: file.streamType }, signal)) : undefined;
+  stopResultThumbnails = list.classList.contains('icon-layout') ? observeThumbnails(list, filesFor('results'), {
+    openStream: (file, signal) => openVideoPreview(worker, { id: file.sourceId, index: file.sourceIndex, type: file.streamType }, signal),
+    loadBlob: (file, signal) => fileSize(file) <= backgroundPreviewLimit ? resultBlob(file, { signal }) : undefined
+  }) : undefined;
 }
 function setResultView(mode) {
   const icons = mode === 'grid';
@@ -345,11 +360,11 @@ function renderPlain(area = 'plain') {
   const row = file => {
     const name = basename(file.path);
     const zip = !file.streamType && (/\.zip$/iu.test(name) || file.type === 'application/zip');
-    return selectableRow({ key: file.id, name, size: file.blob?.size ?? file.size,
+    return selectableRow({ key: file.id, name, size: fileSize(file),
       badge: file.streamType ? 'On-demand video' : file.origin === 'decrypted' ? 'Decrypted' : zip ? 'ZIP archive' : 'Imported',
       decrypted: file.origin === 'decrypted', area, type: file.type, duration: file.duration,
       preview: zip ? undefined : () => previewFile(file), extract: zip ? () => extractArchive(file, area) : undefined,
-      download: () => file.streamType ? downloadResults([file]) : downloads.write({ blob: file.blob, name }),
+      download: () => file.blob ? downloads.write({ blob: file.blob, name }) : downloadResults([file]),
       remove: results ? undefined : () => removePlain(file.id) });
   };
   const groups = new Map();
@@ -449,7 +464,7 @@ function updateControls() {
   const outputLink = $('encrypted-output-link');
   outputLink.hidden = !outputCount;
   outputLink.textContent = `Go to encrypted files (${outputCount}) ↓`;
-  $('plain-size').textContent = formatSize(filesFor('plain').reduce((sum, f) => sum + f.blob.size, 0));
+  $('plain-size').textContent = formatSize(filesFor('plain').reduce((sum, f) => sum + fileSize(f), 0));
   $('plain-pane').hidden = !filesFor('plain').length;
   $('encrypted-pane').hidden = !state.encrypted.length;
   const resultTotal = decryptedFiles.length;
@@ -522,20 +537,26 @@ function showResultDuration(file, duration) {
 async function readResultDurations() {
   if (durationProbe) return;
   while (!state.busy) {
-    const file = filesFor('results').find(item => item.blob && !item.duration && !durationProbed.has(item) &&
-      (videoType(item) || item.type?.startsWith('video/')));
+    const file = filesFor('results').find(item => !item.duration && !durationProbed.has(item) &&
+      (videoType(item) || (fileSize(item) <= backgroundPreviewLimit && item.type?.startsWith('video/'))));
     if (!file) return;
     durationProbed.add(file);
     const controller = new AbortController();
     durationProbe = { file, controller };
     try {
-      const renderer = await detectPreview(file.blob);
-      if (renderer.kind === 'video' && !file.duration && !controller.signal.aborted && file.location === 'results') {
-        const duration = await readVideoDuration(file.blob, renderer.type, controller.signal);
-        if (duration && !controller.signal.aborted && file.location === 'results') showResultDuration(file, duration);
+      const { signal } = controller;
+      let duration;
+      if (!file.blob && fileSize(file) > backgroundPreviewLimit) {
+        const url = await openVideoPreview(worker, { id: file.sourceId, index: file.sourceIndex, type: videoType(file) }, signal);
+        duration = await readVideoDuration(url, videoType(file), signal);
+      } else {
+        const blob = await resultBlob(file, { signal });
+        const renderer = await detectPreview(blob);
+        if (renderer.kind === 'video') duration = await readVideoDuration(blob, renderer.type, signal);
       }
+      if (duration && !signal.aborted && file.location === 'results') showResultDuration(file, duration);
     } catch { /* Unreadable metadata does not prevent other files from loading. */ }
-    finally { durationProbe = undefined; }
+    finally { controller.abort(); durationProbe = undefined; }
   }
 }
 
@@ -547,7 +568,9 @@ async function extractArchive(archive, area) {
   const name = basename(archive.path);
   await operation('Extracting ZIP', async () => {
     const maxFiles = MAX_ENTRIES - state.plain.length - state.encrypted.length;
-    const files = await rpc('extract-zip', { blob: archive.blob, maxFiles }, data => progress('Extracting ZIP', data));
+    const blob = await resultBlob(archive);
+    checkCancelled();
+    const files = await rpc('extract-zip', { blob, maxFiles }, data => progress('Extracting ZIP', data));
     checkCancelled();
     const group = `zip:${crypto.randomUUID()}`;
     const stem = name.replace(/\.zip$/iu, '');
@@ -556,7 +579,7 @@ async function extractArchive(archive, area) {
     selection.delete(archive.id);
     for (const file of files) {
       const id = crypto.randomUUID();
-      state.plain.push({ ...file, id, rootName, group, location: archive.location, origin: archive.origin });
+      state.plain.push({ ...file, id, rootName, group, location: archive.location, origin: archive.origin, sourceId: archive.sourceId });
       selection.add(id);
     }
     message(`Extracted ${files.length} ${files.length === 1 ? 'file' : 'files'} from ${name}.`);
@@ -639,7 +662,8 @@ const importDropbox = () => importProvider(dropbox, 'Dropbox', 'Dropbox');
 function vaultEntries(files) {
   const paths = uniqueOutputPaths(files);
   return files.map((file, index) => ({
-    path: paths[index], blob: file.blob, type: file.type, lastModified: file.lastModified
+    path: paths[index], blob: file.blob, size: fileSize(file), sourceId: file.sourceId, sourceIndex: file.sourceIndex,
+    type: file.type, lastModified: file.lastModified
   }));
 }
 
@@ -673,7 +697,7 @@ async function encryptSelected(event) {
   const folderName = $('folder-name').value.trim().replace(/\.efs$/iu, '') || 'encrypted_vault';
   const vaultName = `${folderName}.efs`;
   if (!safePath(folderName) || !safePath(vaultName) || folderName.includes('/')) { message('Choose a valid vault filename.', true); return; }
-  const totalBytes = selected.reduce((sum, file) => sum + file.blob.size, 0);
+  const totalBytes = selected.reduce((sum, file) => sum + fileSize(file), 0);
   let produced = false;
   await operation('Encrypting', async () => {
     const parent = saveToFolder ? await window.showDirectoryPicker({ mode: 'readwrite', id: 'encryptfs-encrypted' }) : null;
@@ -695,6 +719,7 @@ async function encryptSelected(event) {
       const ids = new Set(selected.map(file => file.id));
       closePreview(); state.plain = state.plain.filter(file => !ids.has(file.id));
       for (const id of ids) { state.plainSelection.delete(id); storageRetryFiles.delete(id); }
+      for (const file of selected) releaseVaultIfUnused(file.sourceId);
       produced = true;
       message(savedTo ? `Saved the encrypted vault in ${savedTo}.` : 'Encrypted vault is ready to save.');
     } catch (error) {
@@ -733,12 +758,11 @@ async function decryptVaults(event) {
   if (state.busy || !password || !state.encrypted.length) return;
   $('unlock-password').value = '';
   let firstResult;
-  await operation('Decrypting vaults', async () => {
+  await operation('Opening vaults', async () => {
     const vaults = [...state.encrypted];
     const errors = [];
     let noMatch = 0;
-    let decrypted = 0;
-    let streaming = 0;
+    let opened = 0;
     for (const [vaultIndex, file] of vaults.entries()) {
       checkCancelled();
       file.error = null; file.matchNote = null;
@@ -746,34 +770,20 @@ async function decryptVaults(event) {
       try {
         const manifest = await rpc('unlock', { id: file.id, file: file.file, password }, p => progress(label, p));
         checkCancelled();
-        file.decrypted ??= new Set();
-        const remaining = manifest.entries.map((entry, index) => ({ entry, index })).filter(({ index }) => !file.decrypted.has(index));
-        if (state.plain.length + remaining.length > MAX_ENTRIES) throw new Error('The workspace supports up to 10,000 file entries. Remove some files and retry.');
-        for (const { entry, index } of remaining) {
-          checkCancelled();
-          try {
-            const streamType = entry.size >= videoPreviewThreshold ? videoType(entry) : undefined;
-            const blob = streamType ? undefined : await rpc('decrypt', { id: file.id, index },
-              p => progress(`${label} · ${basename(entry.path)}`, contentProgress(0, entry.size, p)));
-            checkCancelled();
-            const result = { id: crypto.randomUUID(), path: entry.path, blob, size: entry.size, streamType, type: entry.type, lastModified: entry.lastModified,
-              origin: 'decrypted', location: 'results', group: file.id, rootName: manifest.name, sourceId: file.id, sourceIndex: index };
-            if (!firstResult) {
-              firstResult = result;
-              state.resultsQuery = ''; $('results-search').value = '';
-              state.resultsSelection.clear();
-            }
-            state.plain.push(result);
-            file.decrypted.add(index);
-            if (streamType) streaming++;
-            else decrypted++;
-          } catch (error) {
-            if (error.code === 'AbortError' || error.name === 'AbortError') throw error;
-            file.error = error.message;
-            errors.push(`${entry.path}: ${error.message}`);
+        if (state.plain.length + manifest.entries.length > MAX_ENTRIES) throw new Error('The workspace supports up to 10,000 file entries. Remove some files and retry.');
+        for (const [index, entry] of manifest.entries.entries()) {
+          const streamType = entry.size >= videoPreviewThreshold ? videoType(entry) : undefined;
+          const result = { ...entry, id: crypto.randomUUID(), streamType, origin: 'decrypted', location: 'results',
+            group: file.id, rootName: manifest.name, sourceId: file.id, sourceIndex: index };
+          if (!firstResult) {
+            firstResult = result;
+            state.resultsQuery = ''; $('results-search').value = '';
+            state.resultsSelection.clear();
           }
+          state.plain.push(result);
+          opened++;
         }
-        if (file.decrypted.size === manifest.entries.length) state.encrypted = state.encrypted.filter(item => item !== file);
+        state.encrypted = state.encrypted.filter(item => item !== file);
       } catch (error) {
         if (error.code === 'AbortError' || error.name === 'AbortError') throw error;
         if (error.code === 'NO_MATCH') { noMatch++; file.matchNote = 'No password match'; }
@@ -785,10 +795,9 @@ async function decryptVaults(event) {
       }
     }
     const summary = [
-      decrypted ? `${decrypted} ${decrypted === 1 ? 'file decrypted' : 'files decrypted'}.` : '',
-      streaming ? `${streaming} ${streaming === 1 ? 'video ready' : 'videos ready'} to view on demand.` : '',
+      opened ? `${opened} ${opened === 1 ? 'file ready' : 'files ready'} to view or download.` : '',
       noMatch ? `${noMatch} ${noMatch === 1 ? 'vault remained' : 'vaults remained'} locked. The password did not match, or their file list is damaged.` : '',
-      vaults.some(file => file.error) ? 'Some files could not be decrypted. See Failed files for details.' : ''
+      vaults.some(file => file.error) ? 'Some vaults could not be opened. See Failed files for details.' : ''
     ];
     message(summary.filter(Boolean).join(' '), vaults.some(file => file.error));
   });
@@ -797,9 +806,11 @@ async function decryptVaults(event) {
     revealResults('results-pane');
   }
 }
-function resultBlob(file) {
-  return file.blob ?? rpc('decrypt', { id: file.sourceId, index: file.sourceIndex },
-    p => progress(`Decrypting ${basename(file.path)}`, contentProgress(0, file.size, p)));
+function resultBlob(file, { signal, maxBytes } = {}) {
+  signal?.throwIfAborted();
+  if (file.blob) return maxBytes === undefined ? file.blob : file.blob.slice(0, maxBytes);
+  return rpc('decrypt', { id: file.sourceId, index: file.sourceIndex, maxBytes },
+    signal ? undefined : p => progress(`Decrypting ${basename(file.path)}`, contentProgress(0, fileSize(file), p)), signal);
 }
 async function downloadResultsZip(files) {
   const controller = new AbortController();
@@ -817,7 +828,7 @@ async function downloadResultsZip(files) {
       }
     }), { level: 0, useWebWorkers: false });
     const names = uniqueOutputPaths(files, name => name.normalize('NFC').toLowerCase());
-    const total = files.reduce((bytes, file) => bytes + (file.blob?.size ?? file.size), 0);
+    const total = files.reduce((bytes, file) => bytes + fileSize(file), 0);
     let done = 0;
     for (const [index, file] of files.entries()) {
       signal.throwIfAborted();
@@ -857,21 +868,26 @@ function downloadResults(files) {
     message(`Download requested for ${multiple ? 'the ZIP archive' : '1 file'}. Check your browser downloads.`);
   });
 }
-let previewGeneration = 0; let disposePreview; let previewFileId;
+let disposePreview; let previewFileId;
+let previewController;
+let previewTask = Promise.resolve();
 function closePreview() {
-  previewGeneration++; previewFileId = null; disposePreview?.(); disposePreview = null; $('preview-dialog').close(); $('preview-content').replaceChildren();
+  previewController?.abort(); previewController = undefined;
+  previewFileId = null; disposePreview?.(); disposePreview = null; $('preview-dialog').close(); $('preview-content').replaceChildren();
   $('inline-preview-content').replaceChildren(element('p', '', 'Select a decrypted file to preview it.'));
   $('inline-preview-title').textContent = 'Preview'; $('inline-preview-caption').textContent = ''; $('close-inline-preview').hidden = true;
   if (state.previewURL) URL.revokeObjectURL(state.previewURL); state.previewURL = null;
 }
-async function previewStreamedVideo(file) {
-  closePreview(); previewFileId = file.id;
+async function previewStreamedVideo(file, previewSignal) {
   const controller = new AbortController();
   const { signal } = controller;
+  const abort = () => controller.abort();
+  previewSignal.addEventListener('abort', abort, { once: true });
   const content = $('inline-preview-content');
   const caption = $('inline-preview-caption');
   const video = element('video');
   disposePreview = () => {
+    previewSignal.removeEventListener('abort', abort);
     controller.abort();
     video.removeAttribute('src');
     video.load();
@@ -906,10 +922,17 @@ async function previewStreamedVideo(file) {
     video.src = url;
   } catch (error) { showError(error.message); }
 }
-async function previewFile(file) {
-  if (file.streamType) return previewStreamedVideo(file);
-  closePreview(); previewFileId = file.id; const generation = previewGeneration;
-  const active = () => generation === previewGeneration;
+function previewFile(file) {
+  closePreview();
+  const previous = previewTask;
+  const controller = new AbortController();
+  previewController = controller;
+  previewFileId = file.id;
+  previewTask = renderFilePreview(file, controller.signal, previous);
+  return previewTask;
+}
+async function renderFilePreview(file, signal, previous) {
+  const active = () => !signal.aborted;
   const inline = file.location === 'results';
   const title = $(inline ? 'inline-preview-title' : 'preview-title');
   const caption = $(inline ? 'inline-preview-caption' : 'preview-caption');
@@ -918,39 +941,62 @@ async function previewFile(file) {
     if (!active()) return;
     const box = element('div', 'preview-error');
     const button = element('button', 'secondary-button', 'Download original'); button.type = 'button';
-    button.onclick = () => downloads.write({ blob: file.blob, name: basename(file.path) });
+    button.onclick = () => downloadResults([file]);
     box.append(element('p', '', text), button); content.replaceChildren(box); caption.textContent = '';
   };
   content.replaceChildren(element('p', '', 'Loading preview…')); title.textContent = basename(file.path);
   caption.textContent = 'Detecting file format…';
   if (inline) $('close-inline-preview').hidden = false; else $('preview-dialog').showModal();
   try {
-    const renderer = await detectPreview(file.blob); if (!active()) return;
+    await previous;
+    if (!active()) return;
+    if (inline && file.streamType) {
+      void previewStreamedVideo(file, signal);
+      return;
+    }
+    const head = await resultBlob(file, { signal, maxBytes: 8192 });
+    if (!active()) return;
+    const renderer = await detectPreview(head, fileSize(file));
+    if (!active()) return;
     content.replaceChildren();
     if (renderer.kind === 'text') {
-      const text = await file.blob.slice(0, 1024 * 1024).text(); if (!active()) return;
+      const blob = fileSize(file) <= head.size ? head : await resultBlob(file, { signal, maxBytes: textPreviewLimit });
+      const text = await blob.text(); if (!active()) return;
       content.append(element('pre', '', text || '(Empty text file)'));
-      caption.textContent = file.blob.size > 1024 * 1024 ? 'Showing the first 1 MiB. Download for the complete file.' : 'Text preview';
-    } else if (renderer.kind === 'pdf' && file.blob.size > 32 * 1024 * 1024) {
+      caption.textContent = fileSize(file) > textPreviewLimit ? 'Showing the first 1 MiB. Download for the complete file.' : 'Text preview';
+      return;
+    }
+    if (renderer.kind === 'unsupported') {
+      failPreview('Preview is not available for this file type.');
+      return;
+    }
+    if (renderer.kind === 'pdf' && fileSize(file) > 32 * 1024 * 1024) {
       failPreview('This PDF is too large for the inline viewer. Download the file and open it in a PDF viewer.');
-    } else if (renderer.kind === 'pdf') {
+      return;
+    }
+    const blob = fileSize(file) <= head.size ? head : await resultBlob(file, { signal });
+    if (!active()) return;
+    if (renderer.kind === 'pdf') {
       caption.textContent = 'Loading PDF…';
-      const preview = createPdfPreview(file.blob, content, { active, onStatus: text => { if (active()) caption.textContent = text; } });
+      const preview = createPdfPreview(blob, content, { active, onStatus: text => { if (active()) caption.textContent = text; } });
       disposePreview = preview.destroy;
       await preview.ready;
-    } else if (renderer.kind === 'unsupported') {
-      failPreview('Preview is not available for this file type.');
     } else {
-      state.previewURL = URL.createObjectURL(file.blob.slice(0, file.blob.size, renderer.type));
+      state.previewURL = URL.createObjectURL(blob.slice(0, blob.size, renderer.type));
       const node = element(renderer.kind === 'image' ? 'img' : 'video');
+      disposePreview = () => {
+        node.onload = node.onerror = node.onloadedmetadata = node.ondurationchange = null;
+        node.removeAttribute('src');
+        if (renderer.kind === 'video') node.load();
+      };
       node.onerror = () => failPreview('Your browser could not display this file. It may be damaged or use an unsupported format.');
-      if (renderer.kind === 'image') { node.alt = basename(file.path); node.onload = () => { if (active()) caption.textContent = `${renderer.type} · ${formatSize(file.blob.size)}`; }; }
+      if (renderer.kind === 'image') { node.alt = basename(file.path); node.onload = () => { if (active()) caption.textContent = `${renderer.type} · ${formatSize(blob.size)}`; }; }
       else {
         node.controls = true; node.preload = 'metadata';
         const updateMetadata = () => {
           if (!active()) return;
           const duration = formatVideoDuration(node.duration);
-          caption.textContent = [renderer.type, formatSize(file.blob.size), duration].filter(Boolean).join(' · ');
+          caption.textContent = [renderer.type, formatSize(blob.size), duration].filter(Boolean).join(' · ');
           if (!inline || !duration) return;
           showResultDuration(file, duration);
         };
@@ -1045,30 +1091,13 @@ else {
     const moving = filesFor('results').filter(file => state.resultsSelection.has(file.id));
     if (!moving.length || state.busy) return;
     if (durationProbe && moving.includes(durationProbe.file)) durationProbe.controller.abort();
-    const move = blobs => {
-      closePreview(); state.plainSelection.clear();
-      for (const file of moving) {
-        if (blobs?.has(file)) {
-          file.blob = blobs.get(file);
-          file.streamType = undefined;
-          releaseVaultIfUnused(file.sourceId);
-        }
-        file.location = 'encrypt'; state.plainSelection.add(file.id); state.resultsSelection.delete(file.id);
-      }
-      setActiveTab('encrypt'); render();
-      message('Choose a new password for these decrypted files. Save the new outputs, then delete old encrypted copies yourself.');
-    };
-    if (moving.some(file => file.streamType)) {
-      await operation('Preparing files to re-encrypt', async () => {
-        const blobs = new Map();
-        for (const file of moving) {
-          if (file.streamType) blobs.set(file, await resultBlob(file));
-          checkCancelled();
-        }
-        move(blobs);
-      });
-    } else move();
-    if (state.activeTab === 'encrypt') $('encrypt-password').focus();
+    closePreview(); state.plainSelection.clear();
+    for (const file of moving) {
+      file.location = 'encrypt'; state.plainSelection.add(file.id); state.resultsSelection.delete(file.id);
+    }
+    setActiveTab('encrypt'); render();
+    message('Choose a new password for these decrypted files. Save the new outputs, then delete old encrypted copies yourself.');
+    $('encrypt-password').focus();
   };
   $('cancel-button').onclick = () => { state.cancelled = true; zipDownloadController?.abort(); providerController?.abort(); if (state.request) worker.postMessage({ action: 'cancel', payload: { request: state.request } }); };
   $('clear-button').onclick = () => {

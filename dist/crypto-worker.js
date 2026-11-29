@@ -100,9 +100,15 @@ self.onmessage = async ({ data }) => {
     let result;
     if (action === 'encrypt') {
       const encryptionOptions = { ...options, kind: payload.kind, name: payload.name };
+      const entries = payload.entries.map(entry => {
+        if (entry.blob) return entry;
+        const handle = handles.get(entry.sourceId);
+        if (!handle?.manifest.entries[entry.sourceIndex]) throw new Error('Please unlock the source vault again.');
+        return { ...entry, readChunk: (chunk, signal) => decryptChunk(handle, entry.sourceIndex, chunk, signal) };
+      });
       const output = payload.directory
-        ? await encryptToDirectory(payload, encryptionOptions)
-        : await encrypt(payload.entries, payload.password, { ...encryptionOptions, sink: encryptedOutputSink(createBlobSink()) });
+        ? await encryptToDirectory({ ...payload, entries }, encryptionOptions)
+        : await encrypt(entries, payload.password, { ...encryptionOptions, sink: encryptedOutputSink(createBlobSink()) });
       result = payload.savedToDisk ? { size: output.size } : output;
     }
     else if (action === 'extract-zip') {
@@ -114,7 +120,16 @@ self.onmessage = async ({ data }) => {
     } else if (action === 'decrypt') {
       const handle = handles.get(payload.id);
       if (!handle) throw new Error('Please unlock this container again.');
-      result = await decryptEntry(handle, payload.index, options);
+      if (payload.maxBytes === undefined) {
+        result = await decryptEntry(handle, payload.index, options);
+      } else {
+        if (!Number.isSafeInteger(payload.maxBytes) || payload.maxBytes < 0 || payload.maxBytes > CHUNK_SIZE) {
+          throw new Error('Invalid preview size.');
+        }
+        const plain = await decryptChunk(handle, payload.index, 0, controller.signal);
+        try { result = new Blob([plain.subarray(0, payload.maxBytes)]); }
+        finally { plain.fill(0); }
+      }
       // A Blob can exist before the browser finishes backing it with readable bytes.
       try {
         const probe = await result.slice(0, 512).arrayBuffer();

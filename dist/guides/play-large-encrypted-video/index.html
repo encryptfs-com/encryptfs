@@ -11,12 +11,12 @@
 <li>Select <strong>Decrypt</strong>.</li>
 <li>Select the video in <strong>Decrypted vaults</strong>.</li>
 </ol>
-<p>Large supported videos use on-demand preview.</p>
+<p>When you select <strong>Decrypt</strong>, Encryptfs reads the file list. It decrypts the video as the player requests it.</p>
 <h2 id="play-the-video">Play the video</h2>
 <ol>
 <li>Select the play control in the preview.</li>
 <li>To move to a different point in the video, use the playback bar.</li>
-<li>To stop the preview, select <strong>Clear preview</strong>.</li>
+<li>To stop playback and release the preview, select <strong>Clear preview</strong>. Selecting another file also releases the video preview.</li>
 </ol>
 <figure class="guide-diagram"><img src="/guides/diagrams/video-preview.svg" alt="The player requests part of the video. Encryptfs decrypts that part from the vault and sends the bytes to the player."></figure>
 <p>The player requests a byte range. A byte range is a part of the file at a specified position.</p>
@@ -25,6 +25,6 @@
 <h2 id="if-the-video-does-not-play">If the video does not play</h2>
 <p>On-demand preview is available for MOV, MP4, and WebM files. Your browser must also support the codec that the video uses.</p>
 <p>A codec is the method that encodes and decodes the video. Two files with the same extension can use different codecs.</p>
-<p>If playback fails, check the message in the preview dialog. If the browser cannot decode the video, try a browser that supports its codec.</p>
+<p>If playback fails, check the message in the preview. If the browser cannot decode the video, try a browser that supports its codec.</p>
 <p>To make a vault from your own videos, see <a href="/guides/encrypt-photos-videos-google-drive-icloud/">how to encrypt photos and videos before upload</a>.</p>
 </div><footer class="post-footer"><a href="/" class="primary-button">Open encryptfs</a><a href="/efs/">Read about the .efs format</a></footer></article></main></body></html>

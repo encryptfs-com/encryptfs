@@ -148,7 +148,20 @@ for (const width of [1280, 390, 320]) {
     assert(id('encrypted-count').textContent === '2', 'Header-based routing failed');
     assert(!id('decrypt-view').hidden && id('encrypt-view').hidden, 'Encrypted imports did not open Decrypt');
     assert(!id('encrypted-list').textContent.includes('Vacation') && !id('encrypted-list').textContent.includes('business.txt'), 'Locked metadata leaked');
-    fill(win, id('unlock-password'), firstPassword); submit(win, id('unlock-form')); await idle();
+    const reads = [];
+    const postMessage = win.Worker.prototype.postMessage;
+    win.Worker.prototype.postMessage = function (request, ...args) {
+      if (request.action === 'decrypt') reads.push(request.payload);
+      return postMessage.call(this, request, ...args);
+    };
+    try {
+      fill(win, id('unlock-password'), firstPassword); submit(win, id('unlock-form')); await idle();
+      await waitFor(() => id('inline-preview-content').textContent.includes('Hello alpha.txt'), 'first on-demand preview');
+      assert(reads.length === 1 && reads[0].index === 0 && reads[0].maxBytes === 8192,
+        'Opening the vault should read only the first preview, without materializing its other files');
+    } finally {
+      win.Worker.prototype.postMessage = postMessage;
+    }
     assert(id('results-list').textContent.includes('Vacation'), 'Matching folder did not decrypt');
     assert(!id('encrypted-list').textContent.includes('business.txt'), 'Nonmatching name revealed');
     assert(id('encrypted-count').textContent === '1', 'Wrong-password vault was removed');
@@ -161,8 +174,10 @@ for (const width of [1280, 390, 320]) {
     assert(id('results-list').querySelector('details'), 'Decrypted folder not expandable');
     assert(id('results-list').querySelector('.badge.decrypted'), 'Decrypted provenance missing');
     const row = [...id('results-list').querySelectorAll('[data-key]')].find(item => item.textContent.includes('beta.txt'));
+    const gamma = [...id('results-list').querySelectorAll('[data-key]')].find(item => item.textContent.includes('gamma.txt'));
+    click(win, gamma);
     click(win, row);
-    await waitFor(() => id('inline-preview-content').textContent.includes('Hello beta.txt'), 'decrypted inline preview');
+    await waitFor(() => id('inline-preview-content').textContent.includes('Hello beta.txt'), 'latest decrypted inline preview');
     assert(!id('preview-dialog').open, 'Decrypted preview should be inline');
     assert(!id('download-selected').disabled && id('download-selected').textContent.includes('(1)'), 'Selected download scope missing');
     click(win, id('download-selected')); await idle();
