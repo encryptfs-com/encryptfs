@@ -71,7 +71,8 @@ also start this server:
    Encrypt inputs use a preview dialog.
    Search decrypted filenames and folder paths without leaving the expanded tree. Video
    support depends on browser codecs.
-6. Select decrypted files and choose **Create vault** to encrypt them with a new password. Old copies
+6. Select decrypted files to download them or create a new vault. Choose **Create vault**
+   to encrypt the selected files with a new password. Old copies
    still use their old password; deleting those copies is your responsibility.
 
 Click selects one file; Shift selects a range; Ctrl/Cmd-click toggles selection.

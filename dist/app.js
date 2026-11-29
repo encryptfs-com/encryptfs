@@ -493,7 +493,7 @@ function updateControls() {
   $('download-selected').disabled = busy || !selectedResults.length;
   $('download-preview-file').disabled = busy;
   $('extract-preview-zip').disabled = busy;
-  $('results-selection-summary').textContent = selectedResults.length ? `${selectedResults.length} selected` : 'Select files to download or create a vault.';
+  $('results-selection-summary').textContent = selectedResults.length ? `${selectedResults.length} selected` : 'Select files to download or create a new vault.';
   $('download-selected').textContent = selectedResults.length > 1
     ? `Download ZIP (${selectedResults.length})`
     : selectedResults.length ? 'Download selected (1)' : 'Download selected';
